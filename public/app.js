@@ -178,6 +178,7 @@ async function boot() {
     $("boot").classList.add("hide");
     S.ready = true;
     setStatus();
+    if (NC) showLastCrash();
     requestAnimationFrame(loop);
     if (!cv.pose && !NC) banner("姿态模型没加载成功：规则提示和建议仍可用，刷新页面可重试", 10000);
     if (NC) banner("原生预览版：变焦 / 拍照已走系统相机（全像素），姿态分析下一步接入", 6000);
@@ -210,6 +211,19 @@ function stopCamera() {
   S.track = null;
   video.srcObject?.getTracks().forEach((t) => t.stop());
   video.srcObject = null;
+}
+
+// 没有真机也没有 adb：原生层把上次闪退的堆栈写在文件里，这里读出来显示，方便截图反馈
+async function showLastCrash() {
+  try {
+    const c = await window.Capacitor.Plugins.NativeCamera.lastCrash();
+    if (!c.text) return;
+    console.error("上次闪退：\n" + c.text);
+    const lines = c.text.trim().split("\n");
+    const head = lines.filter((l) => /^[\w.$]+(?:Exception|Error)/.test(l) || /^\s+at app\.photocoach/.test(l)).slice(0, 7);
+    banner("⚠ 上次闪退：" + head.join(" | "), 30000);
+    await window.Capacitor.Plugins.NativeCamera.clearCrash();
+  } catch {}
 }
 
 // 原生相机（APK）：预览/变焦/拍照在 CameraX，这里只拿变焦范围和画幅，叠加层按它摆；video 元素不用

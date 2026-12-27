@@ -58,9 +58,10 @@ public class NativeCameraPlugin extends Plugin {
     // ---------- 生命周期 ----------
 
     /** 在 WebView 底下插一层 PreviewView（Capacitor 自己的布局只有 WebView），并把 WebView 背景设透明 */
-    static void attachPreview(android.app.Activity activity) {
-        android.webkit.WebView web = activity.findViewById(activity.getResources().getIdentifier("webview", "id", activity.getPackageName()));
-        if (!(web.getParent() instanceof ViewGroup)) return;
+    static void attachPreview(android.app.Activity activity, android.webkit.WebView web) {
+        if (web == null || !(web.getParent() instanceof ViewGroup)) {
+            throw new IllegalStateException("WebView 或它的父容器不存在，没法插预览层");
+        }
         ViewGroup parent = (ViewGroup) web.getParent();
         PreviewView pv = new PreviewView(activity);
         previewViewId = android.view.View.generateViewId();
@@ -69,6 +70,20 @@ public class NativeCameraPlugin extends Plugin {
         parent.addView(pv, 0, new ViewGroup.MarginLayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         web.setBackgroundColor(Color.TRANSPARENT);
         parent.setBackgroundColor(Color.BLACK); // 整幅模式下上下留的黑边
+    }
+
+    /** 上次闪退的堆栈（没有则返回空串），给页面显示用 */
+    @PluginMethod
+    public void lastCrash(PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("text", CrashLog.read(getContext()));
+        call.resolve(r);
+    }
+
+    @PluginMethod
+    public void clearCrash(PluginCall call) {
+        CrashLog.clear(getContext());
+        call.resolve();
     }
 
     private PreviewView previewView() {
@@ -100,8 +115,8 @@ public class NativeCameraPlugin extends Plugin {
                 provider = fut.get();
                 bind(pv);
                 call.resolve(describe());
-            } catch (Exception e) {
-                call.reject("相机启动失败：" + e.getMessage(), e);
+            } catch (Throwable e) {
+                call.reject("相机启动失败：" + e);
             }
         }, ContextCompat.getMainExecutor(getContext()));
     }
@@ -145,8 +160,8 @@ public class NativeCameraPlugin extends Plugin {
             try {
                 bind(pv);
                 call.resolve(describe());
-            } catch (Exception e) {
-                call.reject("切换镜头失败：" + e.getMessage(), e);
+            } catch (Throwable e) {
+                call.reject("切换镜头失败：" + e);
             }
         });
     }
