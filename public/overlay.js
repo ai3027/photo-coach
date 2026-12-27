@@ -12,22 +12,24 @@ export class Overlay {
     this.dpr = Math.min(2, window.devicePixelRatio || 1);
   }
 
-  // 让画布坐标 = 视频像素坐标，并复刻 video 的 object-fit: cover；zoom>1 时按数字变焦居中裁切
-  fit(video, zoom = 1) {
+  // 让画布坐标 = 视频像素坐标，并复刻 video 的 object-fit：默认 contain（整幅 4:3 画面都露出来，和原生相机默认一致），
+  // cover 是全屏取景（裁掉两侧）；zoom>1 时再按数字变焦居中裁切。
+  // 返回的 crop 是"用户实际看到的那块"（归一化），规则层和拍照都按它来；整幅都可见时为 null。
+  fit(video, zoom = 1, cover = false) {
     const elW = this.c.clientWidth, elH = this.c.clientHeight;
     const vw = video.videoWidth, vh = video.videoHeight;
     if (!elW || !elH || !vw || !vh) return false;
     const pw = Math.round(elW * this.dpr), ph = Math.round(elH * this.dpr);
     if (this.c.width !== pw || this.c.height !== ph) { this.c.width = pw; this.c.height = ph; }
-    const scale = Math.max(elW / vw, elH / vh) * zoom;
+    const base = cover ? Math.max(elW / vw, elH / vh) : Math.min(elW / vw, elH / vh);
+    const scale = base * zoom;
     this.vw = vw; this.vh = vh; this.elW = elW; this.elH = elH;
     this.u = 1 / scale; // 1 个 CSS 像素对应的视频像素数
     this.ctx.setTransform(this.dpr * scale, 0, 0, this.dpr * scale, (this.dpr * (elW - vw * scale)) / 2, (this.dpr * (elH - vh * scale)) / 2);
-    // 可见区域（归一化）：数字变焦时规则层要按这个裁切换算
-    if (zoom > 1.001) {
-      const cw = elW / scale, ch = elH / scale, x0 = (vw - cw) / 2, y0 = (vh - ch) / 2;
-      this.crop = { x0: x0 / vw, y0: y0 / vh, x1: (x0 + cw) / vw, y1: (y0 + ch) / vh };
-    } else this.crop = null;
+    const cw = Math.min(vw, elW / scale), ch = Math.min(vh, elH / scale); // 屏幕上露出的视频区域（视频像素）
+    this.crop = cw < vw - 0.5 || ch < vh - 0.5
+      ? { x0: (vw - cw) / 2 / vw, y0: (vh - ch) / 2 / vh, x1: (vw + cw) / 2 / vw, y1: (vh + ch) / 2 / vh }
+      : null;
     return true;
   }
 

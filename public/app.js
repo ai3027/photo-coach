@@ -26,6 +26,8 @@ const S = {
   track: null, deviceId: null, lenses: [], zoom: 1, zoomCap: null, zoomHW: false, presets: [1, 2, 3, 5], crop: null,
   // 自动长焦：放大到 TELE_AT 时探测并切到独立的长焦摄像头，缩回 WIDE_AT 以下再切回广角
   tele: null, wideId: null, onTele: false, teleProbed: false, teleLockUntil: 0, switching: false,
+  // 取景画幅：false = 整幅 4:3 全露出（上下留黑边，同原生默认）；true = 全屏铺满、裁两侧
+  fitCover: localStorage.getItem("pc.fitCover") === "1",
 };
 const TELE_AT = 2, WIDE_AT = 1.2;
 
@@ -208,9 +210,11 @@ async function startCamera() {
   stopCamera();
   const videoCfg = () => ({
     ...(S.deviceId ? { deviceId: { exact: S.deviceId } } : { facingMode: S.front ? "user" : "environment" }),
-    // 要 1080p：720p 预览在手机上 1x 就已经在拉伸，数字变焦后更糊。ideal 会被系统落到最接近的档位。
+    // 要 4:3 整幅传感器画面（和原生相机默认画幅一致）：16:9 只是 4:3 的居中裁切，视野窄一截。
+    // 要 1080p 档：720p 预览在手机上 1x 就已经在拉伸，数字变焦后更糊。ideal 会被系统落到最接近的档位。
     width: { ideal: 1920 },
-    height: { ideal: 1080 },
+    height: { ideal: 1440 },
+    aspectRatio: { ideal: 4 / 3 },
   });
   const get = (cfg) => navigator.mediaDevices.getUserMedia({ audio: false, video: cfg });
   let stream;
@@ -496,8 +500,8 @@ function loop(now) {
   requestAnimationFrame(loop);
   if (!S.ready || video.readyState < 2) return;
   const digital = !S.zoomHW && S.zoom > 1.001;
-  if (!ov.fit(video, digital ? S.zoom : 1)) return;
-  S.crop = digital ? ov.crop : null;
+  if (!ov.fit(video, digital ? S.zoom : 1, S.fitCover)) return;
+  S.crop = ov.crop; // 取景框实际露出的区域：全屏裁切或数字变焦时比整幅小，规则/分类/拍照都按它来
 
   if (cv.pose && now - lastPose >= 90 && video.currentTime !== lastVideoT) {
     lastVideoT = video.currentTime;
@@ -715,6 +719,18 @@ function buildUI() {
   toggle("btnGrid", "showGrid");
   toggle("btnSkel", "showSkel");
   toggle("btnHorizon", "showHorizon");
+  const applyFit = () => {
+    document.body.classList.toggle("cover", S.fitCover);
+    $("btnFit").classList.toggle("on", S.fitCover);
+    $("btnFit").title = S.fitCover ? "画幅：全屏铺满（裁两侧）(A)" : "画幅：整幅 4:3，上下留边 (A)";
+  };
+  $("btnFit").addEventListener("click", () => {
+    S.fitCover = !S.fitCover;
+    localStorage.setItem("pc.fitCover", S.fitCover ? "1" : "0");
+    applyFit();
+    toast(S.fitCover ? "全屏取景：铺满屏幕，拍下的是中间那条" : "整幅 4:3：看到的就是拍到的", 2000);
+  });
+  applyFit();
   $("btnFlip").addEventListener("click", async () => {
     S.front = !S.front;
     S.deviceId = null;
@@ -751,6 +767,7 @@ function buildUI() {
     if (e.key === "s") $("btnSkel").click();
     if (e.key === "h") $("btnHorizon").click();
     if (e.key === "f") $("btnFlip").click();
+    if (e.key === "a") $("btnFit").click();
     if (e.key === "+" || e.key === "=") setZoom(S.zoom + 0.5);
     if (e.key === "-") setZoom(S.zoom - 0.5);
     if (e.key === " ") { e.preventDefault(); capture(); }
@@ -808,9 +825,10 @@ function drawMini(canvas, tpl) {
 function capture() {
   const w = video.videoWidth, h = video.videoHeight;
   if (!w) return;
-  const digital = !S.zoomHW && S.zoom > 1.001 && S.crop;
+  // 拍到的就是取景框里看到的那块（全屏取景 / 数字变焦时是整幅的居中裁切），整幅可见时就是整幅
+  const crop = S.crop;
   let sx = 0, sy = 0, sw = w, sh = h;
-  if (digital) { sx = S.crop.x0 * w; sy = S.crop.y0 * h; sw = (S.crop.x1 - S.crop.x0) * w; sh = (S.crop.y1 - S.crop.y0) * h; }
+  if (crop) { sx = crop.x0 * w; sy = crop.y0 * h; sw = (crop.x1 - crop.x0) * w; sh = (crop.y1 - crop.y0) * h; }
   const c = $("snap");
   c.width = Math.round(sw); c.height = Math.round(sh);
   const ctx = c.getContext("2d");
