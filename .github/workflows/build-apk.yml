@@ -37,7 +37,8 @@ jobs:
         run: |
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" "platforms;android-37" "build-tools;37.0.0" "platform-tools"
+          # 注意包名是 android-37.0（Google 仓库里没有 "platforms;android-37"）
+          "$SDKM" "platforms;android-37.0" "build-tools;37.0.0" "platform-tools"
 
       - name: Build debug APK
         working-directory: android
