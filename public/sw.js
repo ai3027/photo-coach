@@ -3,7 +3,7 @@
 // - /vendor/ 模型与 WASM：缓存优先，首次后台预缓存（约 51MB，本机 1–2 秒）
 // - /api/：永远走网络，不缓存
 const VERSION = "v1";
-const SHELL = ["/", "/index.html", "/style.css", "/app.js", "/cv.js", "/poses.js", "/rules.js", "/overlay.js", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-maskable-512.png"];
+const SHELL = ["/", "/index.html", "/style.css", "/app.js", "/nativecam.js", "/cv.js", "/poses.js", "/rules.js", "/overlay.js", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-maskable-512.png"];
 const HEAVY = ["/vendor/vision_bundle.mjs", "/vendor/wasm/vision_wasm_internal.js", "/vendor/wasm/vision_wasm_internal.wasm", "/vendor/models/pose_landmarker_lite.task", "/vendor/models/efficientnet_lite0.tflite"];
 
 const reload = (u) => new Request(u, { cache: "reload" });

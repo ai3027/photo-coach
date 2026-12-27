@@ -1,0 +1,298 @@
+package app.photocoach.app;
+
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Matrix;
+import android.media.ExifInterface;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Base64;
+import android.util.Size;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import androidx.camera.core.Camera;
+import androidx.camera.core.CameraSelector;
+import androidx.camera.core.ImageCapture;
+import androidx.camera.core.ImageCaptureException;
+import androidx.camera.core.Preview;
+import androidx.camera.core.ZoomState;
+import androidx.camera.lifecycle.ProcessCameraProvider;
+import androidx.camera.view.PreviewView;
+import androidx.core.content.ContextCompat;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.google.common.util.concurrent.ListenableFuture;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+
+/**
+ * 原生相机层（CameraX）：预览、变焦、拍照都在原生做，WebView 透明叠在上面只负责 HUD。
+ * 网页拿到的 getUserMedia 只是一路 1440p 视频流，放大后没像素；这里拍照走系统全像素静态图。
+ *
+ * JS 侧（public/nativecam.js）调用：
+ *   start({facing}) / stop() / setZoom({ratio}) / setFacing({facing}) / setFit({cover}) / capture({crop, save, thumbWidth})
+ */
+@CapacitorPlugin(name = "NativeCamera")
+public class NativeCameraPlugin extends Plugin {
+    private static final String TAG = "NativeCamera";
+    private static int previewViewId = 0; // 放在 WebView 下层的 PreviewView，attachPreview 时生成 id
+
+    private final Executor exec = Executors.newSingleThreadExecutor();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private ProcessCameraProvider provider;
+    private Camera camera;
+    private ImageCapture imageCapture;
+    private int facing = CameraSelector.LENS_FACING_BACK;
+    private boolean cover = false;
+
+    // ---------- 生命周期 ----------
+
+    /** 在 WebView 底下插一层 PreviewView（Capacitor 自己的布局只有 WebView），并把 WebView 背景设透明 */
+    static void attachPreview(android.app.Activity activity) {
+        android.webkit.WebView web = activity.findViewById(activity.getResources().getIdentifier("webview", "id", activity.getPackageName()));
+        if (!(web.getParent() instanceof ViewGroup)) return;
+        ViewGroup parent = (ViewGroup) web.getParent();
+        PreviewView pv = new PreviewView(activity);
+        previewViewId = android.view.View.generateViewId();
+        pv.setId(previewViewId);
+        pv.setScaleType(PreviewView.ScaleType.FIT_CENTER);
+        parent.addView(pv, 0, new ViewGroup.MarginLayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        web.setBackgroundColor(Color.TRANSPARENT);
+        parent.setBackgroundColor(Color.BLACK); // 整幅模式下上下留的黑边
+    }
+
+    private PreviewView previewView() {
+        return previewViewId == 0 ? null : getActivity().findViewById(previewViewId);
+    }
+
+    private boolean granted() {
+        return ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    // ---------- 插件方法 ----------
+
+    @PluginMethod
+    public void start(PluginCall call) {
+        Boolean front = call.getBoolean("facing");
+        if (front != null) facing = front ? CameraSelector.LENS_FACING_FRONT : CameraSelector.LENS_FACING_BACK;
+        if (!granted()) {
+            call.reject("PERMISSION");
+            return;
+        }
+        final PreviewView pv = previewView();
+        if (pv == null) {
+            call.reject("预览层没有初始化");
+            return;
+        }
+        final ListenableFuture<ProcessCameraProvider> fut = ProcessCameraProvider.getInstance(getContext());
+        fut.addListener(() -> {
+            try {
+                provider = fut.get();
+                bind(pv);
+                call.resolve(describe());
+            } catch (Exception e) {
+                call.reject("相机启动失败：" + e.getMessage(), e);
+            }
+        }, ContextCompat.getMainExecutor(getContext()));
+    }
+
+    @PluginMethod
+    public void stop(PluginCall call) {
+        if (provider != null) provider.unbindAll();
+        camera = null;
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setZoom(PluginCall call) {
+        Float ratio = call.getFloat("ratio");
+        if (ratio == null || camera == null) {
+            call.reject("相机没就绪");
+            return;
+        }
+        ZoomState z = camera.getCameraInfo().getZoomState().getValue();
+        float r = Math.max(z.getMinZoomRatio(), Math.min(z.getMaxZoomRatio(), ratio));
+        camera.getCameraControl().setZoomRatio(r);
+        JSObject ret = new JSObject();
+        ret.put("zoom", r);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void setFacing(PluginCall call) {
+        Boolean front = call.getBoolean("facing");
+        if (front == null) {
+            call.reject("缺少 facing");
+            return;
+        }
+        facing = front ? CameraSelector.LENS_FACING_FRONT : CameraSelector.LENS_FACING_BACK;
+        final PreviewView pv = previewView();
+        if (provider == null || pv == null) {
+            call.reject("相机没就绪");
+            return;
+        }
+        main.post(() -> {
+            try {
+                bind(pv);
+                call.resolve(describe());
+            } catch (Exception e) {
+                call.reject("切换镜头失败：" + e.getMessage(), e);
+            }
+        });
+    }
+
+    /** cover=true 全屏铺满（裁两侧）；false 整幅 4:3 上下留黑边 */
+    @PluginMethod
+    public void setFit(PluginCall call) {
+        Boolean c = call.getBoolean("cover");
+        cover = c != null && c;
+        PreviewView pv = previewView();
+        if (pv != null) pv.setScaleType(cover ? PreviewView.ScaleType.FILL_CENTER : PreviewView.ScaleType.FIT_CENTER);
+        call.resolve();
+    }
+
+    /**
+     * 全像素拍照。crop 是取景框可见区域（归一化 x0,y0,x1,y1，整幅可见时传 null）；
+     * save=true 存进相册；thumbWidth>0 时顺便返回一张缩略图的 data URL（给模型看图用）
+     */
+    @PluginMethod
+    public void capture(PluginCall call) {
+        if (imageCapture == null) {
+            call.reject("相机没就绪");
+            return;
+        }
+        final JSObject crop = call.getObject("crop");
+        final boolean save = !Boolean.FALSE.equals(call.getBoolean("save"));
+        Integer tw = call.getInt("thumbWidth");
+        final int thumbWidth = tw == null ? 0 : tw;
+        File file = new File(getContext().getCacheDir(), "nc-" + System.currentTimeMillis() + ".jpg");
+        ImageCapture.OutputFileOptions opts = new ImageCapture.OutputFileOptions.Builder(file).build();
+        // 前置：存下来的图也按预览那样左右镜像，和网页版行为一致
+        imageCapture.takePicture(
+            opts,
+            exec,
+            new ImageCapture.OnImageSavedCallback() {
+                @Override
+                public void onImageSaved(ImageCapture.OutputFileResults results) {
+                    try {
+                        Bitmap bmp = loadUpright(file);
+                        boolean mirror = facing == CameraSelector.LENS_FACING_FRONT;
+                        if (crop != null && (crop.getDouble("x0") != 0 || crop.getDouble("y0") != 0 || crop.getDouble("x1") != 1 || crop.getDouble("y1") != 1)) {
+                            int w = bmp.getWidth(), h = bmp.getHeight();
+                            int x0 = (int) Math.round(crop.getDouble("x0") * w), y0 = (int) Math.round(crop.getDouble("y0") * h);
+                            int x1 = (int) Math.round(crop.getDouble("x1") * w), y1 = (int) Math.round(crop.getDouble("y1") * h);
+                            x0 = Math.max(0, Math.min(w - 1, x0));
+                            y0 = Math.max(0, Math.min(h - 1, y0));
+                            x1 = Math.max(x0 + 1, Math.min(w, x1));
+                            y1 = Math.max(y0 + 1, Math.min(h, y1));
+                            bmp = Bitmap.createBitmap(bmp, x0, y0, x1 - x0, y1 - y0);
+                        }
+                        if (mirror) {
+                            Matrix m = new Matrix();
+                            m.preScale(-1, 1);
+                            bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
+                        }
+                        ByteArrayOutputStream out = new ByteArrayOutputStream();
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 95, out);
+                        byte[] bytes = out.toByteArray();
+                        JSObject ret = new JSObject();
+                        ret.put("width", bmp.getWidth());
+                        ret.put("height", bmp.getHeight());
+                        if (save) PhotoSaverPlugin.insertToGallery(getContext(), bytes, "photo-coach-" + System.currentTimeMillis() + ".jpg", "image/jpeg");
+                        if (thumbWidth > 0) {
+                            int th = Math.max(1, Math.round((float) thumbWidth * bmp.getHeight() / bmp.getWidth()));
+                            Bitmap thumb = Bitmap.createScaledBitmap(bmp, thumbWidth, th, true);
+                            ByteArrayOutputStream to = new ByteArrayOutputStream();
+                            thumb.compress(Bitmap.CompressFormat.JPEG, 80, to);
+                            ret.put("thumb", "data:image/jpeg;base64," + Base64.encodeToString(to.toByteArray(), Base64.NO_WRAP));
+                        }
+                        file.delete();
+                        call.resolve(ret);
+                    } catch (Exception e) {
+                        file.delete();
+                        call.reject("处理照片失败：" + e.getMessage(), e);
+                    }
+                }
+
+                @Override
+                public void onError(ImageCaptureException e) {
+                    file.delete();
+                    call.reject("拍照失败：" + e.getMessage(), e);
+                }
+            }
+        );
+    }
+
+    // ---------- 内部 ----------
+
+    private void bind(PreviewView pv) throws Exception {
+        provider.unbindAll();
+        Preview preview = new Preview.Builder().build();
+        preview.setSurfaceProvider(pv.getSurfaceProvider());
+        imageCapture = new ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .build();
+        CameraSelector sel = new CameraSelector.Builder().requireLensFacing(facing).build();
+        camera = provider.bindToLifecycle(getActivity(), sel, preview, imageCapture);
+    }
+
+    /** 当前镜头的变焦范围、朝向，以及画面在屏幕方向上的宽高比（JS 的叠加层要按它算位置） */
+    private JSObject describe() {
+        ZoomState z = camera.getCameraInfo().getZoomState().getValue();
+        JSObject r = new JSObject();
+        r.put("zoomMin", z.getMinZoomRatio());
+        r.put("zoomMax", z.getMaxZoomRatio());
+        r.put("zoom", z.getZoomRatio());
+        r.put("facing", facing == CameraSelector.LENS_FACING_FRONT ? "front" : "back");
+        try {
+            Size s = imageCapture.getResolutionInfo().getResolution();
+            int rot = imageCapture.getResolutionInfo().getRotationDegrees();
+            int w = s.getWidth(), h = s.getHeight();
+            if (rot == 90 || rot == 270) { int t = w; w = h; h = t; }
+            r.put("frameWidth", w);
+            r.put("frameHeight", h);
+        } catch (Exception ignore) {
+            r.put("frameWidth", 3);
+            r.put("frameHeight", 4);
+        }
+        return r;
+    }
+
+    /** 解码并按 EXIF 转正；限制在 4096 以内，避免 12MP 位图在低端机上爆内存 */
+    private Bitmap loadUpright(File file) throws IOException {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getAbsolutePath(), o);
+        int sample = 1;
+        while (o.outWidth / sample > 4096 || o.outHeight / sample > 4096) sample *= 2;
+        BitmapFactory.Options o2 = new BitmapFactory.Options();
+        o2.inSampleSize = sample;
+        Bitmap bmp = BitmapFactory.decodeFile(file.getAbsolutePath(), o2);
+        if (bmp == null) throw new IOException("解码失败");
+        int orientation = ExifInterface.ORIENTATION_NORMAL;
+        try (FileInputStream in = new FileInputStream(file)) {
+            orientation = new ExifInterface(in).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+        } catch (Exception ignore) {
+        }
+        Matrix m = new Matrix();
+        switch (orientation) {
+            case ExifInterface.ORIENTATION_ROTATE_90: m.postRotate(90); break;
+            case ExifInterface.ORIENTATION_ROTATE_180: m.postRotate(180); break;
+            case ExifInterface.ORIENTATION_ROTATE_270: m.postRotate(270); break;
+            case ExifInterface.ORIENTATION_FLIP_HORIZONTAL: m.preScale(-1, 1); break;
+            case ExifInterface.ORIENTATION_FLIP_VERTICAL: m.preScale(1, -1); break;
+            default: return bmp;
+        }
+        return Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
+    }
+}

@@ -148,3 +148,7 @@ body.cover #cam { object-fit: cover; }
 .set-test { margin-top: 10px; font-size: 13px; line-height: 1.6; }
 .ok { color: var(--ok); }
 .warn { color: var(--warn); }
+
+/* 原生相机模式（APK）：预览在 WebView 底下的 CameraX PreviewView 里，页面背景透明，video 元素不用 */
+html.nativeCam, html.nativeCam body { background: transparent !important; }
+html.nativeCam #cam { display: none; }

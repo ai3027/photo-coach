@@ -3,9 +3,12 @@ import { createCV, analyzeFrame, classifyFrame, regionLum } from "/cv.js";
 import { POSES, normalizePose, matchPose, bestPose, ghostPoints, GHOST_LINKS, POSE_OK, POSE_OFF } from "/poses.js";
 import { evaluateRules, guessScene, SCENES, SCENE_ICON } from "/rules.js";
 import { Overlay } from "/overlay.js";
+import { hasNativeCam, ncStart, ncSetZoom, ncSetFit, ncCapture, ncError } from "/nativecam.js";
 import { NATIVE, fetchJSON, loadConfig, getSettings, saveSettings as saveSettingsApi, runAdvice, runInspire, runLook, runTest, savePhotoNative } from "/api.js";
 
 const $ = (id) => document.getElementById(id);
+// APK 里有原生相机插件（CameraX）：预览/变焦/拍照走原生，网页只做 HUD；网页版没有，走 getUserMedia
+const NC = hasNativeCam();
 const video = $("cam");
 const ov = new Overlay($("overlay"));
 let cv = null;
@@ -151,7 +154,9 @@ async function boot() {
     if (isWebView()) cam.textContent = "相机：内置浏览器通常不给网页相机权限…";
     // 相机和模型并行加载：相机卡住不影响模型先就绪
     if (cv) { try { cv.pose?.close?.(); cv.classifier?.close?.(); } catch {} cv = null; }
-    const cvP = createCV((t) => (model.textContent = "模型：" + t))
+    const cvP = NC
+      ? Promise.resolve({ pose: null, classifier: null, delegate: "none", useCPU: async () => {} })
+      : createCV((t) => (model.textContent = "模型：" + t))
       .then((v) => { cv = v; })
       .catch((e) => {
         console.error(e);
@@ -174,10 +179,11 @@ async function boot() {
     S.ready = true;
     setStatus();
     requestAnimationFrame(loop);
-    if (!cv.pose) banner("姿态模型没加载成功：规则提示和建议仍可用，刷新页面可重试", 10000);
+    if (!cv.pose && !NC) banner("姿态模型没加载成功：规则提示和建议仍可用，刷新页面可重试", 10000);
+    if (NC) banner("原生预览版：变焦 / 拍照已走系统相机（全像素），姿态分析下一步接入", 6000);
     if (!S.hasKey && !S.mock && !S.backendDown) banner("规则提示和姿势引导已可用；点右侧 ⚙️ 填 API Key 开启 GLM 建议", 8000);
     const cap = S.zoomCap;
-    toast(cap ? `检测到硬件变焦 ${fmtZoom(cap.min)}–${fmtZoom(cap.max)}${S.lenses.length > 1 ? `，${S.lenses.length} 个摄像头` : ""}` : "设备没开放硬件变焦，用数字变焦", 3500);
+    toast(NC && cap ? `原生相机 · 变焦 ${fmtZoom(cap.min)}–${fmtZoom(cap.max)}` : cap ? `检测到硬件变焦 ${fmtZoom(cap.min)}–${fmtZoom(cap.max)}${S.lenses.length > 1 ? `，${S.lenses.length} 个摄像头` : ""}` : "设备没开放硬件变焦，用数字变焦", 3500);
   } catch (e) {
     clearTimeout(hintT);
     $("bootErrMsg").textContent = e.message || String(e);
@@ -206,7 +212,32 @@ function stopCamera() {
   video.srcObject = null;
 }
 
+// 原生相机（APK）：预览/变焦/拍照在 CameraX，这里只拿变焦范围和画幅，叠加层按它摆；video 元素不用
+async function startCameraNative() {
+  let r;
+  try {
+    r = await ncStart(S.front);
+  } catch (e) {
+    throw new Error(ncError(e));
+  }
+  S.front = r.facing === "front";
+  S.zoomCap = { min: r.zoomMin, max: r.zoomMax, step: 0.01 };
+  S.zoomHW = true;
+  S.zoom = clampZoom(1);
+  S.lenses = [];
+  S.deviceId = null;
+  S.onTele = false;
+  S.nativeFrame = { videoWidth: r.frameWidth, videoHeight: r.frameHeight };
+  document.documentElement.classList.add("nativeCam");
+  video.hidden = true;
+  ncSetFit(S.fitCover).catch(() => {});
+  buildZoomUI();
+  $("btnLens").hidden = true;
+  updateVideoTransform();
+}
+
 async function startCamera() {
+  if (NC) return startCameraNative();
   stopCamera();
   const videoCfg = () => ({
     ...(S.deviceId ? { deviceId: { exact: S.deviceId } } : { facingMode: S.front ? "user" : "environment" }),
@@ -307,6 +338,16 @@ function updateVideoTransform() {
 }
 
 async function applyHW(z) {
+  if (NC) {
+    try {
+      await ncSetZoom(z);
+      S.zoomHW = true;
+    } catch (e) {
+      console.warn("原生变焦失败", e);
+    }
+    if (!S.inFlight) setStatus();
+    return;
+  }
   const t = S.track;
   if (!t) return;
   try {
@@ -498,7 +539,15 @@ function bindGestures() {
 let lastPose = 0, lastPix = 0, lastCls = 0, lastUI = 0, lastVideoT = -1, lastGuess = 0, poseFails = 0;
 function loop(now) {
   requestAnimationFrame(loop);
-  if (!S.ready || video.readyState < 2) return;
+  if (!S.ready) return;
+  if (NC) {
+    // 原生预览：叠加层按原生给的画幅摆（和 PreviewView 一样居中 / 铺满），只画网格；姿态分析第二步接入
+    if (!S.nativeFrame || !ov.fit(S.nativeFrame, 1, S.fitCover)) return;
+    S.crop = ov.crop;
+    ov.draw(S);
+    return;
+  }
+  if (video.readyState < 2) return;
   const digital = !S.zoomHW && S.zoom > 1.001;
   if (!ov.fit(video, digital ? S.zoom : 1, S.fitCover)) return;
   S.crop = ov.crop; // 取景框实际露出的区域：全屏裁切或数字变焦时比整幅小，规则/分类/拍照都按它来
@@ -723,6 +772,7 @@ function buildUI() {
     document.body.classList.toggle("cover", S.fitCover);
     $("btnFit").classList.toggle("on", S.fitCover);
     $("btnFit").title = S.fitCover ? "画幅：全屏铺满（裁两侧）(A)" : "画幅：整幅 4:3，上下留边 (A)";
+    if (NC) ncSetFit(S.fitCover).catch(() => {});
   };
   $("btnFit").addEventListener("click", () => {
     S.fitCover = !S.fitCover;
@@ -822,7 +872,22 @@ function drawMini(canvas, tpl) {
 }
 
 // ---------- 拍照 ----------
-function capture() {
+async function capture() {
+  if (NC) {
+    if (capture.busy) return;
+    capture.busy = true;
+    document.body.classList.add("flash");
+    setTimeout(() => document.body.classList.remove("flash"), 160);
+    try {
+      const r = await ncCapture({ save: true, crop: S.crop });
+      toast(`已存到相册 · PhotoCoach ${r.width}×${r.height} 全像素`);
+    } catch (e) {
+      banner("拍照失败：" + ncError(e), 6000);
+    } finally {
+      capture.busy = false;
+    }
+    return;
+  }
   const w = video.videoWidth, h = video.videoHeight;
   if (!w) return;
   // 拍到的就是取景框里看到的那块（全屏取景 / 数字变焦时是整幅的居中裁切），整幅可见时就是整幅
@@ -884,12 +949,19 @@ async function inspire() {
 async function look(model = "flash") {
   if (!S.allowImage) return banner("config.json 里 allowImage 为 false");
   if (!S.hasKey && !S.mock) return banner("先在 config.json 填 apiKey");
-  const w = 512, h = Math.round((512 * video.videoHeight) / video.videoWidth);
-  const c = document.createElement("canvas");
-  c.width = w; c.height = h;
-  const ctx = c.getContext("2d");
-  if (S.front) { ctx.scale(-1, 1); ctx.drawImage(video, -w, 0, w, h); } else ctx.drawImage(video, 0, 0, w, h);
-  const image = c.toDataURL("image/jpeg", 0.72);
+  let image;
+  if (NC) {
+    // 原生：让系统出一张全像素图，只要缩略图，不存相册
+    const r = await ncCapture({ save: false, thumbWidth: 512, crop: S.crop });
+    image = r.thumb;
+  } else {
+    const w = 512, h = Math.round((512 * video.videoHeight) / video.videoWidth);
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    const ctx = c.getContext("2d");
+    if (S.front) { ctx.scale(-1, 1); ctx.drawImage(video, -w, 0, w, h); } else ctx.drawImage(video, 0, 0, w, h);
+    image = c.toDataURL("image/jpeg", 0.72);
+  }
   openPlan('<div class="spinner"></div><div class="center">模型正在看这张取景…</div>');
   try {
     const r = await runLook({ image, model });
