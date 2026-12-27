@@ -24,7 +24,10 @@ const S = {
   fps: 0, frames: 0, fpsT: 0,
   // 镜头与变焦
   track: null, deviceId: null, lenses: [], zoom: 1, zoomCap: null, zoomHW: false, presets: [1, 2, 3, 5], crop: null,
+  // 自动长焦：放大到 TELE_AT 时探测并切到独立的长焦摄像头，缩回 WIDE_AT 以下再切回广角
+  tele: null, wideId: null, onTele: false, teleProbed: false, teleLockUntil: 0, switching: false,
 };
+const TELE_AT = 2, WIDE_AT = 1.2;
 
 // ---------- 小工具 ----------
 function banner(msg, ms = 5000) {
@@ -47,8 +50,9 @@ window.addEventListener("unhandledrejection", (e) => banner("⚠ " + (e.reason?.
 function setStatus(extra) {
   const light = S.pix ? `光从${S.pix.light_dir} ` : "";
   const z = S.zoom > 1.001 ? `${fmtZoom(S.zoom)}${S.zoomHW ? "" : " 数字"} ` : "";
+  const lens = S.onTele ? "长焦 " : "";
   const key = S.backendDown ? "后端未响应" : S.mock ? "MOCK" : S.hasKey ? (S.muted ? "静音" : "就绪") : "未配置 key";
-  $("status").textContent = `${S.fps}fps · ${light}${z}· GLM ${extra || key}`;
+  $("status").textContent = `${S.fps}fps · ${light}${lens}${z}· GLM ${extra || key}`;
   $("status").classList.toggle("busy", !!extra);
 }
 
@@ -204,8 +208,9 @@ async function startCamera() {
   stopCamera();
   const videoCfg = () => ({
     ...(S.deviceId ? { deviceId: { exact: S.deviceId } } : { facingMode: S.front ? "user" : "environment" }),
-    width: { ideal: 1280 },
-    height: { ideal: 720 },
+    // 要 1080p：720p 预览在手机上 1x 就已经在拉伸，数字变焦后更糊。ideal 会被系统落到最接近的档位。
+    width: { ideal: 1920 },
+    height: { ideal: 1080 },
   });
   const get = (cfg) => navigator.mediaDevices.getUserMedia({ audio: false, video: cfg });
   let stream;
@@ -234,6 +239,8 @@ async function startCamera() {
   S.zoomCap = track.getCapabilities?.().zoom || null;
   S.zoomHW = false;
   S.zoom = clampZoom(S.zoomCap ? 1 : S.zoom);
+  S.onTele = !!S.tele && !!S.deviceId && S.deviceId === S.tele;
+  if (!S.front && !S.onTele && S.deviceId) S.wideId = S.deviceId;
   video.srcObject = stream;
   try {
     await withTimeout(video.play(), 8000, "启动预览");
@@ -296,11 +303,14 @@ function updateVideoTransform() {
 }
 
 async function applyHW(z) {
-  if (!S.track) return;
+  const t = S.track;
+  if (!t) return;
   try {
-    await S.track.applyConstraints({ advanced: [{ zoom: z }] });
+    await t.applyConstraints({ advanced: [{ zoom: z }] });
+    if (S.track !== t) return; // 等待期间换了镜头
     S.zoomHW = true;
   } catch (e) {
+    if (S.track !== t) return; // 失败是因为 track 已停掉，不是设备不支持
     console.warn("硬件变焦失败，改用数字变焦", e);
     S.zoomCap = null;
     S.zoomHW = false;
@@ -315,6 +325,7 @@ async function applyHW(z) {
 function setZoom(z, { immediate = false } = {}) {
   z = clampZoom(z);
   S.zoom = z;
+  maybeAutoTele(z);
   if (S.zoomCap) {
     clearTimeout(setZoom.t);
     if (immediate) applyHW(z);
@@ -325,6 +336,100 @@ function setZoom(z, { immediate = false } = {}) {
   if (!S.inFlight) setStatus();
 }
 
+// ---------- 自动长焦 ----------
+// 很多手机在 WebView 里会把广角、长焦列成两个独立摄像头，各报自己的 zoom 范围；
+// 放大超过 TELE_AT 时切到长焦那颗（1x 就是光学放大），缩回 WIDE_AT 以下切回广角。
+// 如果系统只给一个后置摄像头（逻辑多摄），zoom 范围会覆盖全程并由系统内部切镜头，这里什么都不用做。
+function maybeAutoTele(z) {
+  if (S.front || S.switching || performance.now() < S.teleLockUntil) return;
+  if (S.onTele) {
+    if (z < WIDE_AT && S.wideId && S.wideId !== S.deviceId) switchTo(S.wideId, "广角");
+    return;
+  }
+  if (z < TELE_AT) return;
+  if (S.tele) {
+    if (S.tele !== S.deviceId) switchTo(S.tele, "长焦");
+  } else if (!S.teleProbed && S.lenses.length >= 2) autoTele();
+}
+
+async function switchTo(deviceId, label) {
+  if (S.switching || deviceId === S.deviceId) return;
+  S.switching = true;
+  clearTimeout(setZoom.t);
+  const prev = S.deviceId;
+  S.deviceId = deviceId;
+  S.zoom = 1;
+  try {
+    await startCamera();
+    const cap = S.zoomCap;
+    toast(`${label} · ${cap ? `变焦 ${fmtZoom(cap.min)}–${fmtZoom(cap.max)}` : "数字变焦"}`, 2500);
+  } catch (e) {
+    S.deviceId = prev;
+    try { await startCamera(); } catch {}
+    toast(`切换${label}失败：${e.name || e.message}`, 3000);
+  } finally {
+    S.switching = false;
+    S.teleLockUntil = performance.now() + 1500; // 换镜头后 zoom 归 1，别被还在进行的捏合立刻切回去
+  }
+}
+
+// 逐个短暂打开其他后置摄像头读 zoom 能力。要先把当前相机停掉，多数手机不能同时开两颗。
+async function probeCamera(deviceId) {
+  let s;
+  try {
+    s = await withTimeout(
+      navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: { exact: deviceId }, width: { ideal: 640 }, height: { ideal: 360 } } }),
+      6000,
+      "探测镜头",
+    );
+  } catch {
+    return null;
+  }
+  const t = s.getVideoTracks()[0];
+  try {
+    const st = t.getSettings?.() || {};
+    if (st.facingMode === "user") return null; // 前置
+    const cap = t.getCapabilities?.().zoom || null;
+    const label = S.lenses.find((d) => d.deviceId === deviceId)?.label || "";
+    return { deviceId, label, cap };
+  } finally {
+    t.stop();
+  }
+}
+
+async function autoTele() {
+  S.teleProbed = true; // 只探一次，不管结果
+  if (S.switching) return;
+  S.switching = true;
+  clearTimeout(setZoom.t);
+  const prevId = S.deviceId, prevZoom = S.zoom;
+  toast("正在检测长焦镜头…", 3000);
+  stopCamera();
+  const found = [];
+  for (const id of S.lenses.map((d) => d.deviceId)) {
+    if (id === prevId) continue;
+    const r = await probeCamera(id);
+    if (r) found.push(r);
+  }
+  // 优先看名字；没写名字的话，zoom 范围不从 1 起步的（天生放大）也当长焦
+  const tele = found.find((r) => /tele|长焦|telephoto/i.test(r.label)) || found.find((r) => r.cap && r.cap.min > 1.05) || null;
+  S.switching = false;
+  if (tele) {
+    S.tele = tele.deviceId;
+    S.wideId = prevId;
+    await switchTo(tele.deviceId, "长焦");
+    return;
+  }
+  S.deviceId = prevId;
+  S.zoom = prevZoom;
+  try { await startCamera(); } catch {}
+  S.teleLockUntil = performance.now() + 1500;
+  toast(
+    found.length ? `检测到 ${found.length + 1} 个后置摄像头但认不出长焦，可用 🔭 手动试` : "没有独立的长焦镜头，继续用硬件/数字变焦",
+    3500,
+  );
+}
+
 async function cycleLens() {
   const cams = S.lenses;
   if (cams.length < 2) return toast("只检测到 1 个摄像头");
@@ -332,6 +437,7 @@ async function cycleLens() {
   const next = cams[(i + 1) % cams.length];
   S.deviceId = next.deviceId;
   S.zoom = 1;
+  S.teleLockUntil = performance.now() + 1500; // 手动选的镜头，别被自动长焦马上换掉
   try {
     await startCamera();
   } catch (e) {
