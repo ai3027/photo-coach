@@ -1,0 +1,20 @@
+# 依赖与缓存
+node_modules/
+*.log
+
+# 本机密钥（APK 和网页版的 key 都在界面里填，不进仓库）
+config.json
+android/app/release.keystore
+android/key.properties
+
+# 由 `npx cap sync android` 从 public/ 生成，不进仓库
+android/app/src/main/assets/public/
+
+# Android 本地产物
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/capacitor-cordova-android-plugins/build/
+*.apk
+*.keystore

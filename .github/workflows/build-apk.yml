@@ -1,0 +1,63 @@
+# 推到 GitHub 后自动打包 APK：Actions → Build APK → Artifacts 里下载 photo-coach-apk
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Sync web assets into Android project
+        run: npx cap sync android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Build debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Rename APK
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk photo-coach-debug.apk
+          ls -la photo-coach-debug.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: photo-coach-apk
+          path: photo-coach-debug.apk
+          if-no-files-found: error
+
+      # 想要正式签名的 release 包：在仓库 Secrets 里放 KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD，
+      # 然后把下面这段的注释去掉，并按 README-APK.md 在 android/app/build.gradle 加 signingConfigs。
+      # - name: Decode keystore
+      #   run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > android/app/release.keystore
+      # - name: Build release APK
+      #   working-directory: android
+      #   env:
+      #     KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      #     KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      #     KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      #   run: ./gradlew assembleRelease --no-daemon --stacktrace

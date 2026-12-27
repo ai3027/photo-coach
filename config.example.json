@@ -1,0 +1,10 @@
+{
+  "apiKey": "在这里填智谱 API Key",
+  "baseUrl": "https://open.bigmodel.cn/api/coding/paas/v4",
+  "flashModel": "glm-5.3-flash",
+  "proModel": "glm-5.4",
+  "flashThinking": "disabled",
+  "proThinking": "enabled",
+  "allowImage": true,
+  "timeoutMs": 40000
+}

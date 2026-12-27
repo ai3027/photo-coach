@@ -1,0 +1,13 @@
+{
+  "appId": "app.photocoach.app",
+  "appName": "取景教练",
+  "webDir": "public",
+  "server": { "androidScheme": "https" },
+  "android": {
+    "backgroundColor": "#07090c",
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": true,
+    "captureInput": true
+  },
+  "plugins": { "CapacitorHttp": { "enabled": false } }
+}

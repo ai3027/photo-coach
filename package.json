@@ -1,0 +1,19 @@
+{
+  "name": "photo-coach",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI 摄影教练：端侧姿态/像素分析 + GLM 实时建议",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "sync": "cap sync android",
+    "open": "cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/core": "^9.2.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.1"
+  }
+}

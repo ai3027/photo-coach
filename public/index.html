@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#07090c" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>取景教练 · Photo Coach</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <video id="cam" autoplay muted playsinline></video>
+  <canvas id="overlay"></canvas>
+  <div class="gestures" id="gestures"></div>
+
+  <header class="top">
+    <div class="chips" id="sceneChips"></div>
+    <div class="status" id="status">启动中…</div>
+  </header>
+
+  <aside class="side">
+    <button class="btn" id="btnSettings" title="设置：API Key、模型">⚙️</button>
+    <button class="btn" id="btnInstall" title="安装到桌面，像独立 App 一样全屏运行" hidden>📲</button>
+    <button class="btn" id="btnFlip" title="切换前后镜头 (F)">🔄</button>
+    <button class="btn" id="btnLens" title="在检测到的摄像头之间切换" hidden>🔭</button>
+    <button class="btn" id="btnGrid" title="三分网格 (G)">⊞</button>
+    <button class="btn" id="btnSkel" title="骨骼 (S)">🦴</button>
+    <button class="btn" id="btnHorizon" title="地平线 (H)">〰</button>
+    <button class="btn" id="btnPoses" title="姿势库">🧍</button>
+    <button class="btn" id="btnLook" title="让模型直接看一眼取景">👁</button>
+  </aside>
+
+  <section class="bottom">
+    <div class="advice" id="advice" hidden>
+      <div class="advice-head" id="adviceHead"></div>
+      <div class="advice-tips" id="adviceTips"></div>
+      <div class="advice-pose" id="advicePose"></div>
+    </div>
+    <div class="hints" id="hints"></div>
+    <div class="match" id="match" hidden>
+      <div class="match-label" id="matchLabel"></div>
+      <div class="match-bar"><div class="match-fill" id="matchFill"></div></div>
+    </div>
+    <div class="zoombar" id="zoombar" hidden></div>
+    <div class="controls">
+      <button class="round" id="btnInspire" title="GLM-5.4 出一套拍摄方案"><span class="ico">💡</span><span>灵感</span></button>
+      <button class="shutter" id="btnShutter" aria-label="拍照"></button>
+      <button class="round" id="btnMute" title="关掉 GLM 实时建议"><span class="ico">💬</span><span>静音</span></button>
+    </div>
+  </section>
+
+  <div class="sheet" id="poseSheet" hidden>
+    <div class="sheet-head"><b>🧍 姿势库</b><span class="sheet-sub">选一个，取景器里会出现虚线人，照着摆</span><button class="close" id="poseClose">✕</button></div>
+    <div class="pose-list" id="poseList"></div>
+  </div>
+
+  <div class="sheet" id="settingsSheet" hidden>
+    <div class="sheet-head"><b>⚙️ 设置</b><span class="sheet-sub" id="setCur">读取中…</span><button class="close" id="settingsClose">✕</button></div>
+    <div class="set">
+      <label>API Key<span class="set-hint">DSH：设置 › 模型 › 自定义 › 点「智谱」渠道 › 点 API Key 那一行</span></label>
+      <div class="keyrow"><input type="password" id="setKey" placeholder="粘贴智谱 API Key" autocomplete="off" spellcheck="false"><button id="setEye" class="mini">显示</button></div>
+      <label>Base URL</label><input id="setBaseUrl" type="url" spellcheck="false">
+      <div class="row2">
+        <div><label>实时建议模型</label><input id="setFlash" spellcheck="false"></div>
+        <div><label>灵感方案模型</label><input id="setPro" spellcheck="false"></div>
+      </div>
+      <div class="row2">
+        <div><label>建议模型思考</label><select id="setFlashThinking"><option value="disabled">关闭（更快）</option><option value="enabled">开启</option></select></div>
+        <div><label>方案模型思考</label><select id="setProThinking"><option value="enabled">开启</option><option value="disabled">关闭</option></select></div>
+      </div>
+      <label class="check"><input type="checkbox" id="setAllowImage"> 允许 👁 把取景截图发给模型</label>
+      <div class="set-btns"><button id="btnTest" class="ghost">测试连接</button><button id="btnSave" class="primary">保存</button></div>
+      <div class="set-test" id="setTest" hidden></div>
+    </div>
+  </div>
+
+  <div class="sheet" id="planSheet" hidden>
+    <div class="sheet-head"><b>📋 方案</b><button class="close" id="planClose">✕</button></div>
+    <div class="plan" id="planBody"></div>
+  </div>
+
+  <div class="boot" id="boot">
+    <div class="spinner big"></div>
+    <div class="boot-lines">
+      <div id="bootCam">相机：等待中…</div>
+      <div id="bootModel">模型：等待中…</div>
+    </div>
+    <div class="boot-hint" id="bootHint" hidden>超过 6 秒没反应，多半是：<br>① 相机被别的应用 / 旧标签页占用 → 关掉它们<br>② 在应用内置浏览器里打开 → 复制 <b>http://127.0.0.1:8787</b> 到 Chrome 打开</div>
+    <div class="boot-err" id="bootErr" hidden>
+      <div id="bootErrMsg"></div>
+      <div class="boot-btns">
+        <button id="btnRetry">重试</button>
+        <button id="btnCopyUrl">复制地址</button>
+      </div>
+    </div>
+  </div>
+  <div class="banner" id="banner" hidden></div>
+  <div class="toast" id="toast"></div>
+  <canvas id="snap" hidden></canvas>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

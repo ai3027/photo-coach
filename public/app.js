@@ -1,0 +1,872 @@
+// 主流程：相机 → 视觉层 → 规则层 → GLM 建议 → 叠加层
+import { createCV, analyzeFrame, classifyFrame, regionLum } from "/cv.js";
+import { POSES, normalizePose, matchPose, bestPose, ghostPoints, GHOST_LINKS, POSE_OK, POSE_OFF } from "/poses.js";
+import { evaluateRules, guessScene, SCENES, SCENE_ICON } from "/rules.js";
+import { Overlay } from "/overlay.js";
+import { NATIVE, fetchJSON, loadConfig, getSettings, saveSettings as saveSettingsApi, runAdvice, runInspire, runLook, runTest, savePhotoNative } from "/api.js";
+
+const $ = (id) => document.getElementById(id);
+const video = $("cam");
+const ov = new Overlay($("overlay"));
+let cv = null;
+const r2 = (v) => Math.round(v * 100) / 100;
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const fmtZoom = (v) => (Number.isInteger(v) ? `${v}x` : `${+v.toFixed(1)}x`);
+
+const S = {
+  front: true, ready: false,
+  showGrid: true, showSkel: true, showHorizon: true, muted: false,
+  sceneUser: "自动", scene: "通用", sceneGuess: { scene: "通用", why: "" }, labels: [],
+  pix: null, person: null, personView: null, faceLum: null, bgLum: null, backlight: false,
+  selectedPose: null, match: null, matchInfo: null, poseGuess: null,
+  hints: [], advice: null, adviceAt: 0, recent: [], inFlight: false, lastCall: 0, stableSince: 0, lastSig: "", force: false,
+  hasKey: false, mock: false, allowImage: false,
+  fps: 0, frames: 0, fpsT: 0,
+  // 镜头与变焦
+  track: null, deviceId: null, lenses: [], zoom: 1, zoomCap: null, zoomHW: false, presets: [1, 2, 3, 5], crop: null,
+};
+
+// ---------- 小工具 ----------
+function banner(msg, ms = 5000) {
+  const b = $("banner");
+  b.textContent = msg;
+  b.hidden = false;
+  clearTimeout(banner.t);
+  banner.t = setTimeout(() => (b.hidden = true), ms);
+}
+function toast(msg, ms = 1800) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => t.classList.remove("show"), ms);
+}
+window.addEventListener("error", (e) => banner("⚠ " + (e.message || e.error), 8000));
+window.addEventListener("unhandledrejection", (e) => banner("⚠ " + (e.reason?.message || String(e.reason)), 8000));
+
+function setStatus(extra) {
+  const light = S.pix ? `光从${S.pix.light_dir} ` : "";
+  const z = S.zoom > 1.001 ? `${fmtZoom(S.zoom)}${S.zoomHW ? "" : " 数字"} ` : "";
+  const key = S.backendDown ? "后端未响应" : S.mock ? "MOCK" : S.hasKey ? (S.muted ? "静音" : "就绪") : "未配置 key";
+  $("status").textContent = `${S.fps}fps · ${light}${z}· GLM ${extra || key}`;
+  $("status").classList.toggle("busy", !!extra);
+}
+
+// 后端被冻结时定时探测，醒了就恢复 GLM 功能
+// 把 loadConfig 的结果写进全局状态
+async function applyConfig(cfg) {
+  S.hasKey = !!cfg.hasKey;
+  S.mock = !!cfg.mock;
+  S.allowImage = !!cfg.allowImage;
+  S.backendDown = !!cfg.backendDown;
+}
+
+async function watchBackend() {
+  if (NATIVE) return;
+  while (S.backendDown && !S.stopped) {
+    await new Promise((r) => setTimeout(r, 10000));
+    const cfg = await loadConfig(4000);
+    if (!cfg.backendDown) {
+      await applyConfig(cfg);
+      setStatus();
+      banner("后端已恢复，GLM 建议可用");
+      S.force = true;
+    }
+  }
+}
+
+// ---------- PWA：注册 Service Worker + 安装按钮 ----------
+function setupPWA() {
+  if (NATIVE) return;
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch((e) => console.warn("SW 注册失败", e));
+  }
+  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+  let deferred = null;
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferred = e;
+    if (!standalone) $("btnInstall").hidden = false;
+  });
+  $("btnInstall").addEventListener("click", async () => {
+    if (!deferred) return toast("浏览器菜单 → 添加到主屏幕 / 安装应用");
+    deferred.prompt();
+    await deferred.userChoice;
+    deferred = null;
+    $("btnInstall").hidden = true;
+  });
+}
+
+// ---------- 启动辅助 ----------
+const withTimeout = (p, ms, label) =>
+  new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${label}超时`)), ms);
+    p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
+  });
+const isWebView = () => /; wv\)/.test(navigator.userAgent);
+const isTimeout = (e) => /\u8d85\u65f6/.test(e?.message || "");
+function friendlyCamError(e) {
+  const n = e?.name || "";
+  const wv = isWebView() ? " 当前像是应用内置浏览器，请复制地址到 Chrome 打开。" : "";
+  const map = {
+    NotAllowedError: "相机权限被拒绝：点地址栏左侧的锁 / 眼睛图标，把相机改成允许再重试。" + wv,
+    PermissionDeniedError: "相机权限被拒绝：点地址栏左侧的锁 / 眼睛图标，把相机改成允许再重试。" + wv,
+    NotFoundError: "没找到可用的摄像头。",
+    NotReadableError: "摄像头被占用：关掉其他正在用相机的应用或旧标签页，再重试。",
+    TrackStartError: "摄像头启动失败：多半被其他应用占用，关掉它们再重试。",
+    AbortError: "摄像头被系统中断：多半被其他应用占用，关掉它们再重试。",
+    OverconstrainedError: "摄像头不支持请求的参数，点重试会自动降级。",
+    SecurityError: "当前不是安全上下文，请用 http://127.0.0.1:8787 打开。",
+  };
+  return map[n] || e?.message || String(e);
+}
+
+// ---------- 启动 ----------
+let booting = false;
+async function boot() {
+  if (booting) return;
+  booting = true;
+  const cam = $("bootCam"), model = $("bootModel"), err = $("bootErr"), hint = $("bootHint");
+  $("boot").classList.remove("hide");
+  err.hidden = true;
+  hint.hidden = !isWebView();
+  cam.textContent = "相机：等待中…";
+  model.textContent = "模型：等待中…";
+  S.camError = null;
+  S.camReady = false;
+  const hintT = setTimeout(() => { if (!S.camReady) hint.hidden = false; }, 6000);
+  try {
+    if (!window.isSecureContext) throw new Error("请用 http://127.0.0.1:8787 打开（相机需要安全上下文）");
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error("当前浏览器不支持相机 API，请用 Chrome 打开");
+    setupPWA();
+    await applyConfig(await loadConfig());
+    if (S.backendDown) model.textContent = "模型：后端未响应（离线模式，规则和姿势引导可用）";
+    if (S.backendDown) watchBackend();
+    if (isWebView()) cam.textContent = "相机：内置浏览器通常不给网页相机权限…";
+    // 相机和模型并行加载：相机卡住不影响模型先就绪
+    if (cv) { try { cv.pose?.close?.(); cv.classifier?.close?.(); } catch {} cv = null; }
+    const cvP = createCV((t) => (model.textContent = "模型：" + t))
+      .then((v) => { cv = v; })
+      .catch((e) => {
+        console.error(e);
+        cv = { pose: null, classifier: null, delegate: "none", useCPU: async () => {} };
+        model.textContent = "模型：加载失败（规则和建议仍可用，刷新可重试）";
+      });
+    const camP = startCamera()
+      .then(() => { S.camReady = true; cam.textContent = "相机：✓ 就绪"; })
+      .catch((e) => { console.error(e); S.camError = e; cam.textContent = "相机：✗ 没拿到相机"; });
+    await Promise.allSettled([cvP, camP]);
+    clearTimeout(hintT);
+    if (S.camError) {
+      $("bootErrMsg").textContent = friendlyCamError(S.camError);
+      err.hidden = false;
+      hint.hidden = true;
+      return;
+    }
+    buildUI();
+    $("boot").classList.add("hide");
+    S.ready = true;
+    setStatus();
+    requestAnimationFrame(loop);
+    if (!cv.pose) banner("姿态模型没加载成功：规则提示和建议仍可用，刷新页面可重试", 10000);
+    if (!S.hasKey && !S.mock && !S.backendDown) banner("规则提示和姿势引导已可用；点右侧 ⚙️ 填 API Key 开启 GLM 建议", 8000);
+    const cap = S.zoomCap;
+    toast(cap ? `检测到硬件变焦 ${fmtZoom(cap.min)}–${fmtZoom(cap.max)}${S.lenses.length > 1 ? `，${S.lenses.length} 个摄像头` : ""}` : "设备没开放硬件变焦，用数字变焦", 3500);
+  } catch (e) {
+    clearTimeout(hintT);
+    $("bootErrMsg").textContent = e.message || String(e);
+    $("bootErr").hidden = false;
+    console.error(e);
+  } finally {
+    booting = false;
+  }
+}
+// 重试 / 复制地址：在 buildUI 之前就可能用到，所以直接绑
+$("btnRetry").addEventListener("click", () => boot());
+$("btnCopyUrl").addEventListener("click", async () => {
+  const url = location.href;
+  try {
+    await navigator.clipboard.writeText(url);
+    toast("已复制，去 Chrome 里粘贴打开");
+  } catch {
+    window.prompt("复制这个地址到 Chrome 打开：", url);
+  }
+});
+
+// ---------- 相机 / 镜头 / 变焦 ----------
+function stopCamera() {
+  S.track = null;
+  video.srcObject?.getTracks().forEach((t) => t.stop());
+  video.srcObject = null;
+}
+
+async function startCamera() {
+  stopCamera();
+  const videoCfg = () => ({
+    ...(S.deviceId ? { deviceId: { exact: S.deviceId } } : { facingMode: S.front ? "user" : "environment" }),
+    width: { ideal: 1280 },
+    height: { ideal: 720 },
+  });
+  const get = (cfg) => navigator.mediaDevices.getUserMedia({ audio: false, video: cfg });
+  let stream;
+  try {
+    stream = await withTimeout(get(videoCfg()), 20000, "请求相机权限");
+  } catch (e) {
+    if (isTimeout(e)) throw new Error("相机 20 秒没有响应：可能被其他应用或旧标签页占用，或当前浏览器不支持网页相机（内置浏览器常见）");
+    try {
+      if (S.deviceId) {
+        S.deviceId = null;
+        stream = await withTimeout(get(videoCfg()), 20000, "请求相机权限");
+      } else if (!S.front) {
+      S.front = true;
+        stream = await withTimeout(get(videoCfg()), 20000, "请求相机权限");
+      } else throw e;
+    } catch (e2) {
+      stopCamera();
+      throw isTimeout(e2) ? new Error("相机 20 秒没有响应：可能被其他应用或旧标签页占用，或当前浏览器不支持网页相机（内置浏览器常见）") : e2;
+    }
+  }
+  const track = stream.getVideoTracks()[0];
+  S.track = track;
+  const st = track.getSettings?.() || {};
+  if (st.facingMode) S.front = st.facingMode === "user";
+  if (st.deviceId) S.deviceId = st.deviceId;
+  S.zoomCap = track.getCapabilities?.().zoom || null;
+  S.zoomHW = false;
+  S.zoom = clampZoom(S.zoomCap ? 1 : S.zoom);
+  video.srcObject = stream;
+  try {
+    await withTimeout(video.play(), 8000, "启动预览");
+  } catch (e) {
+    console.warn("play() 没完成，继续等画面", e);
+  }
+  if (!video.videoWidth) {
+    try {
+      await withTimeout(new Promise((r) => (video.onloadedmetadata = r)), 10000, "等待相机出画面");
+    } catch (e) {
+      stopCamera();
+      throw new Error("相机打开了但没有画面输出：多半被其他应用占用，或上个页面没释放");
+    }
+  }
+  updateVideoTransform();
+  await enumerateLenses();
+  buildZoomUI();
+  $("btnLens").hidden = S.lenses.length < 2;
+}
+
+async function enumerateLenses() {
+  try {
+    S.lenses = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput" && !/depth|infrared|ir\b/i.test(d.label));
+  } catch {
+    S.lenses = [];
+  }
+}
+
+function clampZoom(z) {
+  const cap = S.zoomCap;
+  if (cap) {
+    z = Math.min(cap.max, Math.max(cap.min, z));
+    if (cap.step) z = cap.min + Math.round((z - cap.min) / cap.step) * cap.step;
+    return +z.toFixed(3);
+  }
+  return Math.min(8, Math.max(1, z));
+}
+
+function buildZoomUI() {
+  const cap = S.zoomCap;
+  const cands = cap ? [0.5, 0.6, 0.8, 1, 1.5, 2, 3, 4, 5, 7, 10, 15, 20].filter((v) => v >= cap.min - 1e-6 && v <= cap.max + 1e-6) : [1, 2, 3, 5];
+  S.presets = [...new Set(cands)].sort((a, b) => a - b);
+  const bar = $("zoombar");
+  bar.innerHTML = S.presets.map((v) => `<button class="zbtn" data-z="${v}">${fmtZoom(v)}</button>`).join("");
+  bar.hidden = false;
+  updateZoomUI();
+}
+
+function updateZoomUI() {
+  const step = S.zoomCap?.step || 0.05;
+  for (const b of document.querySelectorAll("#zoombar .zbtn")) {
+    const v = +b.dataset.z;
+    b.classList.toggle("on", Math.abs(v - S.zoom) < Math.max(step / 2, 0.01));
+  }
+}
+
+function updateVideoTransform() {
+  const digital = !S.zoomHW && S.zoom > 1.001;
+  video.style.transform = `${S.front ? "scaleX(-1) " : ""}${digital ? `scale(${S.zoom})` : ""}`.trim();
+}
+
+async function applyHW(z) {
+  if (!S.track) return;
+  try {
+    await S.track.applyConstraints({ advanced: [{ zoom: z }] });
+    S.zoomHW = true;
+  } catch (e) {
+    console.warn("硬件变焦失败，改用数字变焦", e);
+    S.zoomCap = null;
+    S.zoomHW = false;
+    S.zoom = clampZoom(S.zoom);
+    buildZoomUI();
+  }
+  updateVideoTransform();
+  if (!S.inFlight) setStatus();
+}
+
+// pinch 时频繁调用：硬件变焦节流 120ms，数字变焦立即生效
+function setZoom(z, { immediate = false } = {}) {
+  z = clampZoom(z);
+  S.zoom = z;
+  if (S.zoomCap) {
+    clearTimeout(setZoom.t);
+    if (immediate) applyHW(z);
+    else setZoom.t = setTimeout(() => applyHW(z), 120);
+  } else S.zoomHW = false;
+  updateZoomUI();
+  updateVideoTransform();
+  if (!S.inFlight) setStatus();
+}
+
+async function cycleLens() {
+  const cams = S.lenses;
+  if (cams.length < 2) return toast("只检测到 1 个摄像头");
+  const i = cams.findIndex((d) => d.deviceId === S.deviceId);
+  const next = cams[(i + 1) % cams.length];
+  S.deviceId = next.deviceId;
+  S.zoom = 1;
+  try {
+    await startCamera();
+  } catch (e) {
+    S.deviceId = null;
+    await startCamera();
+    return toast("切换镜头失败：" + (e.name || e.message));
+  }
+  const s = S.track?.getSettings?.() || {};
+  toast(`${S.front ? "前置" : "后置"} ${(((i + 1) % cams.length) + 1)}/${cams.length} · ${s.width || "?"}×${s.height || "?"}${S.zoomCap ? ` · 变焦 ${fmtZoom(S.zoomCap.min)}–${fmtZoom(S.zoomCap.max)}` : ""}`, 3000);
+}
+
+// 双指捏合 + 双击 1x/2x
+function bindGestures() {
+  const g = $("gestures");
+  const pts = new Map();
+  let pinch = null, lastTap = 0, lastTapXY = [0, 0];
+  const dist = () => {
+    const [a, b] = [...pts.values()];
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  };
+  g.addEventListener("pointerdown", (e) => {
+    g.setPointerCapture(e.pointerId);
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 2) pinch = { d0: dist(), z0: S.zoom };
+  });
+  g.addEventListener("pointermove", (e) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && pts.size >= 2) {
+      const d = dist();
+      if (d > 10) setZoom(pinch.z0 * (d / pinch.d0));
+    }
+  });
+  const up = (e) => {
+    pts.delete(e.pointerId);
+    if (pts.size < 2) pinch = null;
+    if (e.type === "pointerup" && pts.size === 0) {
+      const now = performance.now();
+      if (now - lastTap < 320 && Math.hypot(e.clientX - lastTapXY[0], e.clientY - lastTapXY[1]) < 40) {
+        const two = S.presets.find((v) => v >= 1.9) ?? S.presets[S.presets.length - 1];
+        setZoom(S.zoom > 1.5 ? 1 : two, { immediate: true });
+        lastTap = 0;
+      } else {
+        lastTap = now;
+        lastTapXY = [e.clientX, e.clientY];
+      }
+    }
+  };
+  g.addEventListener("pointerup", up);
+  g.addEventListener("pointercancel", up);
+}
+
+// ---------- 主循环 ----------
+let lastPose = 0, lastPix = 0, lastCls = 0, lastUI = 0, lastVideoT = -1, lastGuess = 0, poseFails = 0;
+function loop(now) {
+  requestAnimationFrame(loop);
+  if (!S.ready || video.readyState < 2) return;
+  const digital = !S.zoomHW && S.zoom > 1.001;
+  if (!ov.fit(video, digital ? S.zoom : 1)) return;
+  S.crop = digital ? ov.crop : null;
+
+  if (cv.pose && now - lastPose >= 90 && video.currentTime !== lastVideoT) {
+    lastVideoT = video.currentTime;
+    lastPose = now;
+    let res = null;
+    try { res = cv.pose.detectForVideo(video, now); poseFails = 0; } catch (e) { console.warn(e); if (++poseFails === 3) cv.useCPU().catch(() => {}); }
+    const lms = res?.landmarks?.[0];
+    S.person = lms ? normalizePose(lms, { front: S.front, W: video.videoWidth, H: video.videoHeight }) : null;
+    S.personView = remapPerson(S.person, S.crop);
+    if (S.person && S.selectedPose) {
+      S.matchInfo = matchPose(S.person, S.selectedPose);
+      S.match = r2(S.matchInfo.score);
+    } else { S.match = null; S.matchInfo = null; }
+    if (S.person && now - lastGuess > 700) {
+      lastGuess = now;
+      const b = bestPose(S.person);
+      S.poseGuess = b ? { id: b.tpl.id, name: b.tpl.name, score: r2(b.m.score) } : null;
+    } else if (!S.person) S.poseGuess = null;
+    S.frames++;
+  }
+
+  if (now - lastPix >= 450) {
+    lastPix = now;
+    S.pix = analyzeFrame(video, S.front, S.crop);
+    if (S.pix?.horizon) S.pix.horizon.hide = !!(S.personView && S.personView.height_ratio > 0.5); // 半身/特写里地平线没意义，肩线常被误判
+    const f = S.personView?.face;
+    if (S.pix && f) {
+      S.faceLum = regionLum(f.x - f.r * 0.8, f.y - f.r * 0.8, f.x + f.r * 0.8, f.y + f.r * 0.8);
+      S.bgLum = S.pix.border_lum;
+      S.backlight = !!(S.faceLum != null && S.faceLum < S.bgLum * 0.55 && S.bgLum > 0.42);
+    } else { S.faceLum = S.bgLum = null; S.backlight = false; }
+  }
+
+  if (cv.classifier && now - lastCls >= 3000 && !S.classifying) {
+    lastCls = now;
+    S.classifying = true;
+    const run = () => {
+      try { S.labels = classifyFrame(cv.classifier, video, S.front, S.crop); } catch (e) { console.warn("分类失败，关闭", e); cv.classifier = null; } finally { S.classifying = false; }
+    };
+    if (window.requestIdleCallback) requestIdleCallback(run, { timeout: 1500 }); else setTimeout(run, 60);
+  }
+
+  if (now - lastUI >= 250) {
+    lastUI = now;
+    updateScene();
+    S.hints = evaluateRules({ ...S, person: S.personView });
+    renderHints();
+    maybeAdvice(now);
+    if (now - S.fpsT > 1000) { S.fps = S.frames; S.frames = 0; S.fpsT = now; if (!S.inFlight) setStatus(); }
+  }
+
+  ov.draw(S);
+}
+
+// 数字变焦时，把人物坐标换算到用户实际看到的裁切区域
+function remapPerson(p, crop) {
+  if (!p || !crop) return p;
+  const w = crop.x1 - crop.x0, h = crop.y1 - crop.y0;
+  const rx = (x) => (x - crop.x0) / w, ry = (y) => (y - crop.y0) / h;
+  return {
+    ...p,
+    box: { x0: rx(p.box.x0), y0: ry(p.box.y0), x1: rx(p.box.x1), y1: ry(p.box.y1) },
+    cx: rx(p.cx), cy: ry(p.cy), head_top: ry(p.head_top), height_ratio: p.height_ratio / h,
+    face: p.face ? { x: rx(p.face.x), y: ry(p.face.y), r: p.face.r / h } : null,
+  };
+}
+
+function updateScene() {
+  S.sceneGuess = guessScene({ labels: S.labels, pix: S.pix });
+  S.scene = S.sceneUser === "自动" ? S.sceneGuess.scene : S.sceneUser;
+  const auto = $("chip-自动");
+  if (auto) {
+    const g = S.sceneGuess;
+    auto.textContent = g.scene === "通用" ? "✨ 自动" : `✨ 自动 → ${SCENE_ICON[g.scene]} ${g.scene}`;
+    auto.title = g.why ? `识别依据：${g.why}` : "";
+  }
+  for (const el of document.querySelectorAll("#sceneChips .chip")) el.classList.toggle("on", el.dataset.scene === S.sceneUser);
+}
+
+// ---------- 规则提示渲染 ----------
+function renderHints() {
+  const el = $("hints");
+  const top = S.hints.slice(0, 3);
+  el.innerHTML = top.map((h) => `<span class="hint ${h.tone}">${esc(h.text)}</span>`).join("");
+  const m = $("match");
+  if (S.selectedPose && S.person && S.match != null) {
+    m.hidden = false;
+    $("matchFill").style.width = `${Math.round(S.match * 100)}%`;
+    $("matchFill").className = "match-fill " + (S.match >= POSE_OK ? "ok" : S.match < POSE_OFF ? "off" : "mid");
+    $("matchLabel").textContent =
+      S.match >= POSE_OK ? `「${S.selectedPose.name}」到位 ✓ 可以拍` : `「${S.selectedPose.name}」贴合度 ${Math.round(S.match * 100)}%` + (S.match < POSE_OFF && S.matchInfo?.worst ? ` · 先调${S.matchInfo.worst}` : "");
+  } else if (S.selectedPose) {
+    m.hidden = false;
+    $("matchFill").style.width = "0%";
+    $("matchLabel").textContent = `「${S.selectedPose.name}」· 画面里没检测到人`;
+  } else m.hidden = true;
+}
+
+// ---------- GLM 实时建议 ----------
+function signature() {
+  const p = S.personView, q = (v, s) => Math.round(v * s);
+  return [
+    S.scene, p ? 1 : 0, p ? q(p.cx, 8) : 0, p ? q(p.height_ratio, 8) : 0,
+    S.pix ? q(S.pix.brightness, 6) : 0, p && p.yaw.turned ? 1 : 0, S.selectedPose?.id || "",
+    S.pix?.horizon ? q(S.pix.horizon.y, 5) : 0, S.backlight ? 1 : 0,
+  ].join("|");
+}
+
+function buildPayload() {
+  const p = S.personView, pix = S.pix;
+  const state = {
+    scene: S.scene,
+    scene_guess: S.sceneGuess.scene === "通用" ? null : `${S.sceneGuess.scene}（依据：${S.sceneGuess.why || "标签"}）`,
+    image_labels: S.labels.slice(0, 4).map((l) => `${l.name} ${l.score.toFixed(2)}`),
+    brightness: pix ? r2(pix.brightness) : null,
+    light_from: pix?.light_dir,
+    palette: pix ? pix.palette.map((c) => `${c.name} ${Math.round(c.ratio * 100)}%`) : [],
+    sky_ratio: pix?.sky_ratio, green_ratio: pix?.green_ratio, warm_ratio: pix?.warm_ratio,
+    horizon: pix?.horizon ? { y: pix.horizon.y, tilt_deg: pix.horizon.tilt, confident: pix.horizon.conf > 1.2 } : null,
+    zoom: S.zoom > 1.001 ? S.zoom : 1,
+    person: p
+      ? {
+          present: true,
+          cx: r2(p.cx), cy: r2(p.cy), height_ratio: r2(p.height_ratio), head_top: r2(p.head_top),
+          head_turn: p.yaw.turned ? `头转向画面${p.yaw.dir === "right" ? "右" : "左"}侧` : "面向镜头",
+          face_lum: S.faceLum, background_lum: S.bgLum, backlit: S.backlight,
+          lower_body_visible: p.lowerVisible,
+          pose_guess: S.poseGuess,
+        }
+      : { present: false },
+    selected_pose: S.selectedPose ? { id: S.selectedPose.id, name: S.selectedPose.name, match: S.match, worst_part: S.matchInfo?.worst } : null,
+  };
+  return {
+    state,
+    hints: S.hints.slice(0, 4).map((h) => h.text),
+    scene: S.scene,
+    selectedPose: S.selectedPose ? { id: S.selectedPose.id, name: S.selectedPose.name, match: S.match } : null,
+    recent: S.recent,
+    availablePoses: POSES.map((p) => ({ id: p.id, name: p.name, tags: p.tags.filter((t) => t !== "自拍").join("/") })),
+  };
+}
+
+async function maybeAdvice(now) {
+  if (!S.ready || (!S.hasKey && !S.mock) || S.muted || S.inFlight) return;
+  const sig = signature();
+  if (sig !== S.lastSig) { S.lastSig = sig; S.stableSince = now; }
+  const stable = now - S.stableSince;
+  const since = now - S.lastCall;
+  if (!(S.force ? since > 1200 : stable > 2500 && since > 7000)) return;
+  S.force = false;
+  S.inFlight = true;
+  S.lastCall = now;
+  setStatus("思考中…");
+  try {
+    const r = await runAdvice(buildPayload());
+    if (!r.ok) { banner(r.error, r.timeout ? 8000 : 6000); return; }
+    const d = r.data;
+    S.advice = d;
+    S.adviceAt = performance.now();
+    S.recent = [d.headline, ...S.recent].slice(0, 3);
+    renderAdvice();
+  } catch (e) {
+    banner("网络错误：" + e.message, 4000);
+  } finally {
+    S.inFlight = false;
+    setStatus();
+  }
+}
+
+function renderAdvice() {
+  const a = S.advice;
+  if (!a) return;
+  const card = $("advice");
+  card.className = "advice " + (a.tone || "tip");
+  card.hidden = false;
+  $("adviceHead").textContent = a.headline || "";
+  $("adviceTips").innerHTML = (a.tips || []).map((t) => `<span>${esc(t)}</span>`).join("");
+  let poseLine = "";
+  if (a.pose_id) {
+    const tpl = POSES.find((p) => p.id === a.pose_id);
+    if (tpl) poseLine = `<button class="pose-chip" data-pose="${tpl.id}">🧍 试试「${esc(tpl.name)}」</button>`;
+  }
+  if (a.pose_free) poseLine += `<span class="pose-free">${esc(a.pose_free)}</span>`;
+  $("advicePose").innerHTML = poseLine;
+}
+
+// ---------- UI 构建 ----------
+function buildUI() {
+  if (S.uiBuilt) return;
+  S.uiBuilt = true;
+  const chips = $("sceneChips");
+  chips.innerHTML = SCENES.map((s) => `<button class="chip${s === "自动" ? " on" : ""}" id="chip-${s}" data-scene="${s}">${SCENE_ICON[s]} ${s}</button>`).join("");
+  chips.addEventListener("click", (e) => {
+    const b = e.target.closest(".chip");
+    if (!b) return;
+    S.sceneUser = b.dataset.scene;
+    S.force = true;
+    updateScene();
+  });
+
+  $("advice").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-pose]");
+    if (b) selectPose(b.dataset.pose);
+  });
+  $("zoombar").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-z]");
+    if (b) setZoom(+b.dataset.z, { immediate: true });
+  });
+
+  const toggle = (id, key) =>
+    $(id).addEventListener("click", () => {
+      S[key] = !S[key];
+      $(id).classList.toggle("on", S[key]);
+    });
+  toggle("btnGrid", "showGrid");
+  toggle("btnSkel", "showSkel");
+  toggle("btnHorizon", "showHorizon");
+  $("btnFlip").addEventListener("click", async () => {
+    S.front = !S.front;
+    S.deviceId = null;
+    S.zoom = 1;
+    await startCamera();
+    toast(S.front ? "前置 · 自拍练习" : "后置 · 拍别人");
+  });
+  $("btnLens").addEventListener("click", cycleLens);
+  $("btnSettings").addEventListener("click", openSettings);
+  $("settingsClose").addEventListener("click", () => ($("settingsSheet").hidden = true));
+  $("setEye").addEventListener("click", () => {
+    const k = $("setKey");
+    const show = k.type === "password";
+    k.type = show ? "text" : "password";
+    $("setEye").textContent = show ? "隐藏" : "显示";
+  });
+  $("btnTest").addEventListener("click", testSettings);
+  $("btnSave").addEventListener("click", saveSettings);
+  $("btnMute").addEventListener("click", () => {
+    S.muted = !S.muted;
+    $("btnMute").classList.toggle("on", S.muted);
+    if (S.muted) $("advice").hidden = true;
+    setStatus();
+  });
+  $("btnShutter").addEventListener("click", capture);
+  $("btnInspire").addEventListener("click", () => inspire());
+  $("btnLook").addEventListener("click", () => look("flash"));
+  $("btnPoses").addEventListener("click", openPoseSheet);
+  $("poseClose").addEventListener("click", () => ($("poseSheet").hidden = true));
+  $("planClose").addEventListener("click", () => ($("planSheet").hidden = true));
+  bindGestures();
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "g") $("btnGrid").click();
+    if (e.key === "s") $("btnSkel").click();
+    if (e.key === "h") $("btnHorizon").click();
+    if (e.key === "f") $("btnFlip").click();
+    if (e.key === "+" || e.key === "=") setZoom(S.zoom + 0.5);
+    if (e.key === "-") setZoom(S.zoom - 0.5);
+    if (e.key === " ") { e.preventDefault(); capture(); }
+  });
+  ["btnGrid", "btnSkel", "btnHorizon"].forEach((id) => $(id).classList.add("on"));
+}
+
+function selectPose(id) {
+  S.selectedPose = id ? POSES.find((p) => p.id === id) || null : null;
+  S.match = null; S.matchInfo = null;
+  S.force = true;
+  $("poseSheet").hidden = true;
+  if (S.selectedPose) toast(`目标姿势：${S.selectedPose.name}`);
+}
+
+function openPoseSheet() {
+  const list = $("poseList");
+  const scene = S.scene === "通用" ? null : S.scene;
+  const sorted = [...POSES].sort((a, b) => (scene && b.tags.includes(scene)) - (scene && a.tags.includes(scene)));
+  list.innerHTML =
+    `<button class="pose-item${S.selectedPose ? "" : " on"}" data-pose=""><div class="pose-mini none">✕</div><div><div class="pose-name">不用模板</div><div class="pose-desc">只看规则提示和 GLM 建议</div></div></button>` +
+    sorted
+      .map((p) => {
+        const rec = scene && p.tags.includes(scene) ? '<span class="rec">推荐</span>' : "";
+        return `<button class="pose-item${S.selectedPose?.id === p.id ? " on" : ""}" data-pose="${p.id}"><canvas class="pose-mini" width="90" height="120" data-tpl="${p.id}"></canvas><div><div class="pose-name">${esc(p.name)} ${rec}</div><div class="pose-desc">${esc(p.tags.filter((t) => t !== "自拍").slice(0, 4).join(" · "))}</div></div></button>`;
+      })
+      .join("");
+  for (const c of list.querySelectorAll("canvas[data-tpl]")) drawMini(c, POSES.find((p) => p.id === c.dataset.tpl));
+  list.onclick = (e) => {
+    const b = e.target.closest("[data-pose]");
+    if (b) selectPose(b.dataset.pose);
+  };
+  $("poseSheet").hidden = false;
+}
+
+function drawMini(canvas, tpl) {
+  const ctx = canvas.getContext("2d");
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+  const pts = ghostPoints(tpl, { W, H, anchor: { x: 0.5, y: 0.46 }, scale: 0.125 });
+  ctx.strokeStyle = "rgba(255,255,255,0.85)";
+  ctx.lineWidth = 3;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  for (const [a, b] of GHOST_LINKS) {
+    if (!pts[a] || !pts[b]) continue;
+    ctx.moveTo(pts[a][0], pts[a][1]); ctx.lineTo(pts[b][0], pts[b][1]);
+  }
+  ctx.stroke();
+  if (pts.nose) { ctx.beginPath(); ctx.arc(pts.nose[0], pts.nose[1] - 2, 7, 0, Math.PI * 2); ctx.stroke(); }
+  for (const k in pts) { ctx.beginPath(); ctx.arc(pts[k][0], pts[k][1], 2.5, 0, Math.PI * 2); ctx.fillStyle = "#2ee6a0"; ctx.fill(); }
+}
+
+// ---------- 拍照 ----------
+function capture() {
+  const w = video.videoWidth, h = video.videoHeight;
+  if (!w) return;
+  const digital = !S.zoomHW && S.zoom > 1.001 && S.crop;
+  let sx = 0, sy = 0, sw = w, sh = h;
+  if (digital) { sx = S.crop.x0 * w; sy = S.crop.y0 * h; sw = (S.crop.x1 - S.crop.x0) * w; sh = (S.crop.y1 - S.crop.y0) * h; }
+  const c = $("snap");
+  c.width = Math.round(sw); c.height = Math.round(sh);
+  const ctx = c.getContext("2d");
+  if (S.front) { ctx.translate(sw, 0); ctx.scale(-1, 1); }
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
+  const filename = `photo-coach-${new Date().toISOString().replace(/[:.]/g, "-")}.jpg`;
+  c.toBlob(async (blob) => {
+    if (NATIVE) {
+      try {
+        await savePhotoNative(blob, filename);
+        toast(`已存到相册 · PhotoCoach ${Math.round(sw)}×${Math.round(sh)}`);
+      } catch (e) {
+        banner("保存失败：" + (e.message || e), 6000);
+      }
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 8000);
+    toast(`已保存到「下载」${Math.round(sw)}×${Math.round(sh)}`);
+  }, "image/jpeg", 0.92);
+  document.body.classList.add("flash");
+  setTimeout(() => document.body.classList.remove("flash"), 160);
+}
+
+// ---------- GLM-5.4 灵感方案 ----------
+async function inspire() {
+  if (!S.hasKey && !S.mock) return banner("先在 config.json 填 apiKey，或用 MOCK=1 启动");
+  openPlan('<div class="spinner"></div><div class="center">GLM-5.4 正在出方案…</div>');
+  try {
+    const r = await runInspire(buildPayload());
+    if (!r.ok) return openPlan(`<div class="err">${esc(r.error)}</div>`);
+    const plan = r.data;
+    if (plan._raw) return openPlan(`<div class="plan-text">${esc(plan.raw || plan.title)}</div>`);
+    const poses = (plan.poses || []).map((p, i) => `<div class="plan-pose"><div class="pp-name">${i + 1}. ${esc(p.name)}</div><div>✓ ${esc(p.how)}</div>${p.avoid ? `<div class="pp-avoid">✗ ${esc(p.avoid)}</div>` : ""}</div>`).join("");
+    const shots = (plan.shots || []).map((s) => `<li>${esc(s)}</li>`).join("");
+    openPlan(`
+      <h3>${esc(plan.title || "拍摄方案")}</h3>
+      <div class="plan-row"><b>📍 机位</b>${esc(plan.position || "")}</div>
+      <div class="plan-row"><b>💡 用光</b>${esc(plan.light || "")}</div>
+      <div class="plan-sub">三个姿势 · 由易到难</div>${poses}
+      <div class="plan-sub">三个镜头</div><ul class="plan-shots">${shots}</ul>
+      <div class="plan-pitfall">⚠ ${esc(plan.pitfall || "")}</div>
+      <div class="meta">${plan.ms}ms</div>`);
+  } catch (e) {
+    openPlan(`<div class="err">${esc(e.message)}</div>`);
+  }
+}
+
+// ---------- 让模型直接看图（两个模型都支持图片输入） ----------
+async function look(model = "flash") {
+  if (!S.allowImage) return banner("config.json 里 allowImage 为 false");
+  if (!S.hasKey && !S.mock) return banner("先在 config.json 填 apiKey");
+  const w = 512, h = Math.round((512 * video.videoHeight) / video.videoWidth);
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const ctx = c.getContext("2d");
+  if (S.front) { ctx.scale(-1, 1); ctx.drawImage(video, -w, 0, w, h); } else ctx.drawImage(video, 0, 0, w, h);
+  const image = c.toDataURL("image/jpeg", 0.72);
+  openPlan('<div class="spinner"></div><div class="center">模型正在看这张取景…</div>');
+  try {
+    const r = await runLook({ image, model });
+    if (!r.ok) return openPlan(`<div class="err">${esc(r.error)}</div>`);
+    openPlan(`
+      <h3>👁 ${model === "pro" ? "GLM-5.4" : "GLM-5.3-Flash"} 看了一眼</h3>
+      <div class="plan-text">${esc(r.data.text).replace(/\n/g, "<br>")}</div>
+      ${model === "pro" ? "" : '<button class="wide" id="lookPro">让 5.4 再看一次（更细）</button>'}
+      <div class="meta">${esc(r.data.model || "")} · ${r.data.ms}ms</div>`);
+    const b = $("lookPro");
+    if (b) b.onclick = () => look("pro");
+  } catch (e) {
+    openPlan(`<div class="err">${esc(e.message)}</div>`);
+  }
+}
+
+// ---------- 设置面板：API Key / 模型 ----------
+function formValues() {
+  return {
+    apiKey: $("setKey").value.trim(), baseUrl: $("setBaseUrl").value.trim(),
+    flashModel: $("setFlash").value.trim(), proModel: $("setPro").value.trim(),
+    flashThinking: $("setFlashThinking").value, proThinking: $("setProThinking").value,
+    allowImage: $("setAllowImage").checked,
+  };
+}
+async function openSettings() {
+  $("settingsSheet").hidden = false;
+  $("setTest").hidden = true;
+  $("setCur").textContent = "读取中…";
+  const r = await getSettings();
+  if (!r.ok) {
+    $("setCur").textContent = "后端未响应";
+    $("setTest").hidden = false;
+    $("setTest").innerHTML = `<div class="err">${esc(r.error)}</div>`;
+    return;
+  }
+  const c = r.data;
+  $("setCur").textContent = c.hasKey ? `当前 key：${c.keyMasked}${c.keyFromEnv ? "（来自环境变量）" : ""}` : "尚未配置 key";
+  $("setKey").value = "";
+  $("setKey").placeholder = c.hasKey ? `已保存 ${c.keyMasked}，留空则不改` : "粘贴智谱 API Key";
+  $("setBaseUrl").value = c.baseUrl || "";
+  $("setFlash").value = c.flash || "";
+  $("setPro").value = c.pro || "";
+  $("setFlashThinking").value = c.flashThinking || "disabled";
+  $("setProThinking").value = c.proThinking || "enabled";
+  $("setAllowImage").checked = !!c.allowImage;
+}
+async function testSettings() {
+  const btn = $("btnTest");
+  btn.disabled = true; btn.textContent = "测试中…";
+  const out = $("setTest");
+  out.hidden = false;
+  out.innerHTML = '<div class="spinner"></div>';
+  // 识图测试：发一张随机纯色图，看模型答不答得上来
+  const colors = [["红色", [220, 40, 40]], ["绿色", [40, 180, 80]], ["蓝色", [50, 100, 220]], ["黄色", [230, 200, 40]]];
+  const [name, rgb] = colors[Math.floor(Math.random() * colors.length)];
+  const c = document.createElement("canvas");
+  c.width = c.height = 48;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = `rgb(${rgb.join(",")})`;
+  ctx.fillRect(0, 0, 48, 48);
+  const v = formValues();
+  const r = await runTest({ ...v, image: c.toDataURL("image/jpeg", 0.9) });
+  btn.disabled = false; btn.textContent = "测试连接";
+  if (!r.ok) return (out.innerHTML = `<div class="err">${esc(r.error)}</div>`);
+  const R = r.data.results || {};
+  const line = (label, x) => (!x ? "" : x.ok ? `<div class="ok">✓ ${esc(label)}：${x.ms}ms${x.reply ? " · 回复 " + esc(x.reply) : ""}</div>` : `<div class="err">✗ ${esc(label)}：${esc(x.error)}</div>`);
+  let img = "";
+  if (R.image) {
+    const hit = (R.image.reply || "").includes(name);
+    img = R.image.ok
+      ? `<div class="${hit ? "ok" : "warn"}">${hit ? "✓" : "△"} 识图：模型说「${esc(R.image.reply)}」（实际是${name}）</div>`
+      : `<div class="warn">△ 识图不可用：${esc(R.image.error)}</div>`;
+  }
+  out.innerHTML = line(`实时建议 ${v.flashModel}`, R.flash) + line(`灵感方案 ${v.proModel}`, R.pro) + img;
+}
+async function saveSettings() {
+  const btn = $("btnSave");
+  btn.disabled = true;
+  const v = formValues();
+  if (!v.apiKey) delete v.apiKey; // 留空 = 不改
+  const r = await saveSettingsApi(v);
+  btn.disabled = false;
+  if (!r.ok) {
+    $("setTest").hidden = false;
+    $("setTest").innerHTML = `<div class="err">${esc(r.error)}</div>`;
+    return;
+  }
+  toast(r.data.hasKey ? "已保存，GLM 功能开启" : "已保存（没有 key）");
+  $("settingsSheet").hidden = true;
+  await applyConfig(await loadConfig());
+  setStatus();
+  if (S.hasKey && !S.muted) {
+    S.force = true;
+    banner("GLM 已就绪：画面稳定几秒后会出现建议；💡 灵感可用", 5000);
+  }
+}
+
+function openPlan(html) {
+  $("planBody").innerHTML = html;
+  $("planSheet").hidden = false;
+}
+
+boot();
