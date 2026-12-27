@@ -152,6 +152,8 @@ async function boot() {
     if (S.backendDown) model.textContent = "模型：后端未响应（离线模式，规则和姿势引导可用）";
     if (S.backendDown) watchBackend();
     if (isWebView()) cam.textContent = "相机：内置浏览器通常不给网页相机权限…";
+    // 先读历史闪退：即使相机/模型这次仍失败，也能先把上次堆栈留在屏幕上
+    if (NC) showLastCrash();
     // 相机和模型并行加载：相机卡住不影响模型先就绪
     if (cv) { try { cv.pose?.close?.(); cv.classifier?.close?.(); } catch {} cv = null; }
     const cvP = NC
@@ -178,7 +180,6 @@ async function boot() {
     $("boot").classList.add("hide");
     S.ready = true;
     setStatus();
-    if (NC) showLastCrash();
     requestAnimationFrame(loop);
     if (!cv.pose && !NC) banner("姿态模型没加载成功：规则提示和建议仍可用，刷新页面可重试", 10000);
     if (NC) banner("原生预览版：变焦 / 拍照已走系统相机（全像素），姿态分析下一步接入", 6000);

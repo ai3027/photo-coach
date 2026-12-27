@@ -1,6 +1,8 @@
 package app.photocoach.app;
 
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import java.io.FileWriter;
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -14,15 +16,21 @@ import java.util.Locale;
  */
 final class CrashLog {
     private static final String FILE = "last-crash.txt";
+    private static boolean reporting = false;
 
     static void install(Context ctx) {
         Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            if (reporting) {
+                if (prev != null) prev.uncaughtException(t, e);
+                return;
+            }
+            reporting = true;
             try {
                 write(ctx, e);
             } catch (Throwable ignore) {
             }
-            if (prev != null) prev.uncaughtException(t, e);
+            showFatal(ctx, e, prev, t);
         });
     }
 
@@ -51,5 +59,48 @@ final class CrashLog {
 
     static void clear(Context ctx) {
         new java.io.File(ctx.getFilesDir(), FILE).delete();
+    }
+
+    /** 启动阶段 WebView 可能还不可用，先用原生对话框把异常留在屏幕上，再交给系统结束进程 */
+    private static void showFatal(Context ctx, Throwable e, Thread.UncaughtExceptionHandler prev, Thread t) {
+        String text = "取景教练发生崩溃，请截图反馈：\n\n" + brief(e);
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try {
+                new android.app.AlertDialog.Builder(ctx)
+                    .setTitle("启动/运行异常")
+                    .setMessage(text)
+                    .setPositiveButton("复制并退出", (dialog, which) -> copy(ctx, text))
+                    .setNegativeButton("直接退出", null)
+                    .setCancelable(false)
+                    .setOnDismissListener(dialog -> finish(prev, t, e))
+                    .show();
+            } catch (Throwable ignore) {
+                finish(prev, t, e);
+            }
+        });
+    }
+
+    private static void finish(Thread.UncaughtExceptionHandler prev, Thread t, Throwable e) {
+        if (prev != null) {
+            prev.uncaughtException(t, e);
+            return;
+        }
+        android.os.Process.killProcess(android.os.Process.myPid());
+        System.exit(10);
+    }
+
+    private static void copy(Context ctx, String text) {
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("crash", text));
+        } catch (Throwable ignore) {
+        }
+    }
+
+    private static String brief(Throwable e) {
+        StringWriter sw = new StringWriter();
+        e.printStackTrace(new PrintWriter(sw));
+        String s = sw.toString();
+        return s.length() > 5000 ? s.substring(0, 5000) : s;
     }
 }
