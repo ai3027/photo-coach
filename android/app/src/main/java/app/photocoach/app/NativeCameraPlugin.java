@@ -15,6 +15,9 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import androidx.camera.core.Camera;
 import androidx.camera.core.CameraSelector;
+import androidx.camera.core.ImageAnalysis;
+import androidx.camera.core.resolutionselector.AspectRatioStrategy;
+import androidx.camera.core.resolutionselector.ResolutionSelector;
 import androidx.camera.core.ImageCapture;
 import androidx.camera.core.ImageCaptureException;
 import androidx.camera.core.Preview;
@@ -54,6 +57,7 @@ public class NativeCameraPlugin extends Plugin {
     private ImageCapture imageCapture;
     private int facing = CameraSelector.LENS_FACING_BACK;
     private boolean cover = false;
+    private FrameAnalyzer analyzer = null;
 
     // ---------- 生命周期 ----------
 
@@ -113,6 +117,8 @@ public class NativeCameraPlugin extends Plugin {
                 }
                 ListenableFuture<ProcessCameraProvider> fut = ProcessCameraProvider.getInstance(getContext());
                 provider = fut.get();
+                if (analyzer == null) analyzer = new FrameAnalyzer(getContext(), this::notifyListeners);
+                analyzer.setFront(facing == CameraSelector.LENS_FACING_FRONT);
                 bind(pv);
                 call.resolve(describe());
             } catch (Throwable e) {
@@ -130,6 +136,7 @@ public class NativeCameraPlugin extends Plugin {
             }
             camera = null;
             imageCapture = null;
+            if (analyzer != null) analyzer.close();
         });
     }
 
@@ -181,6 +188,7 @@ public class NativeCameraPlugin extends Plugin {
             return;
         }
         facing = front ? CameraSelector.LENS_FACING_FRONT : CameraSelector.LENS_FACING_BACK;
+        if (analyzer != null) analyzer.setFront(front);
         main.post(() -> {
             try {
                 PreviewView pv = previewView();
@@ -194,6 +202,20 @@ public class NativeCameraPlugin extends Plugin {
                 call.reject("切换镜头失败：" + e);
             }
         });
+    }
+
+    /** 取景框实际露出的区域（归一化 x0,y0,x1,y1），像素分析只看这一块；整幅可见时传 null */
+    @PluginMethod
+    public void setCrop(PluginCall call) {
+        JSObject c = call.getObject("crop");
+        FrameAnalyzer a = analyzer;
+        if (a == null) {
+            call.reject("相机没就绪");
+            return;
+        }
+        if (c == null) a.setCrop(0, 0, 1, 1);
+        else a.setCrop(c.optDouble("x0", 0), c.optDouble("y0", 0), c.optDouble("x1", 1), c.optDouble("y1", 1));
+        call.resolve();
     }
 
     /** cover=true 全屏铺满（裁两侧）；false 整幅 4:3 上下留黑边 */
@@ -293,8 +315,17 @@ public class NativeCameraPlugin extends Plugin {
         imageCapture = new ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .build();
+        // 分析图固定 4:3，和预览 / 拍照同一块传感器裁切；只要最新帧，处理不过来就丢
+        ImageAnalysis analysis = new ImageAnalysis.Builder()
+            .setResolutionSelector(
+                new ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY).build()
+            )
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+            .build();
+        if (analyzer != null) analysis.setAnalyzer(exec, analyzer);
         CameraSelector sel = new CameraSelector.Builder().requireLensFacing(facing).build();
-        camera = provider.bindToLifecycle(getActivity(), sel, preview, imageCapture);
+        camera = provider.bindToLifecycle(getActivity(), sel, preview, imageCapture, analysis);
     }
 
     /** 当前镜头的变焦范围、朝向，以及画面在屏幕方向上的宽高比（JS 的叠加层要按它算位置） */

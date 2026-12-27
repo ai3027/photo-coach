@@ -198,7 +198,12 @@ export function analyzeFrame(video, front, crop = null) {
   if (front) { actx.scale(-1, 1); actx.drawImage(video, sx, sy, sw, sh, -AW, 0, AW, AH); }
   else actx.drawImage(video, sx, sy, sw, sh, 0, 0, AW, AH);
   actx.restore();
-  const d = actx.getImageData(0, 0, AW, AH).data;
+  return analyzePixels(actx.getImageData(0, 0, AW, AH).data, video.videoWidth, video.videoHeight);
+}
+
+// 对一张 AW×AH 的 RGBA 像素图做统计。网页版喂的是 video 缩略图；原生模式（APK）由 FrameAnalyzer 把
+// 可见区域缩成同样 96×54 的 RGB 推过来，算法只有这一份。regionW/regionH 是被分析区域在原始画面里的像素尺寸，只用来算地平线倾角。
+export function analyzePixels(d, regionW, regionH) {
   const grid = new Float32Array(9), gcnt = new Float32Array(9);
   let sky = 0, green = 0, warm = 0, sum = 0, topN = 0, borderSum = 0, borderN = 0;
   const samples = [];
@@ -227,7 +232,7 @@ export function analyzeFrame(video, front, crop = null) {
     palette: kmeans(samples, 3, 8),
     sky_ratio: r2(sky / topN), green_ratio: r2(green / n), warm_ratio: r2(warm / n),
     border_lum: r2(borderSum / borderN / 255),
-    horizon: detectHorizon(gray, AW, AH, video.videoWidth, video.videoHeight),
+    horizon: detectHorizon(gray, AW, AH, regionW, regionH),
   };
 }
 

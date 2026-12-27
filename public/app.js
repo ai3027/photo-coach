@@ -1,9 +1,9 @@
 // 主流程：相机 → 视觉层 → 规则层 → GLM 建议 → 叠加层
-import { createCV, analyzeFrame, classifyFrame, regionLum } from "/cv.js";
+import { createCV, analyzeFrame, analyzePixels, classifyFrame, regionLum } from "/cv.js";
 import { POSES, normalizePose, matchPose, bestPose, ghostPoints, GHOST_LINKS, POSE_OK, POSE_OFF } from "/poses.js";
 import { evaluateRules, guessScene, SCENES, SCENE_ICON } from "/rules.js";
 import { Overlay } from "/overlay.js";
-import { hasNativeCam, ncStart, ncSetZoom, ncSetFit, ncCapture, ncError } from "/nativecam.js";
+import { hasNativeCam, ncStart, ncSetZoom, ncSetFit, ncCapture, ncError, ncOnPose, ncOnFrame, ncSetCrop } from "/nativecam.js";
 import { NATIVE, fetchJSON, loadConfig, getSettings, saveSettings as saveSettingsApi, runAdvice, runInspire, runLook, runTest, savePhotoNative } from "/api.js";
 
 const $ = (id) => document.getElementById(id);
@@ -31,6 +31,8 @@ const S = {
   tele: null, wideId: null, onTele: false, teleProbed: false, teleLockUntil: 0, switching: false,
   // 取景画幅：false = 整幅 4:3 全露出（上下留黑边，同原生默认）；true = 全屏铺满、裁两侧
   fitCover: localStorage.getItem("pc.fitCover") === "1",
+  // 原生模式：关键点和像素缩略图由原生推过来，loop 按原节奏消费（seq 变了才算新数据）
+  nativeFrame: null, ncPose: null, ncPoseSeq: 0, ncPix: null, ncPixSeq: 0, ncCropKey: "", ncListening: false,
 };
 const TELE_AT = 2, WIDE_AT = 1.2;
 
@@ -157,7 +159,7 @@ async function boot() {
     // 相机和模型并行加载：相机卡住不影响模型先就绪
     if (cv) { try { cv.pose?.close?.(); cv.classifier?.close?.(); } catch {} cv = null; }
     const cvP = NC
-      ? Promise.resolve({ pose: null, classifier: null, delegate: "none", useCPU: async () => {} })
+      ? (model.textContent = "模型：原生 MediaPipe（GPU，失败自动退 CPU）") && Promise.resolve({ pose: null, classifier: null, delegate: "native", useCPU: async () => {} })
       : createCV((t) => (model.textContent = "模型：" + t))
       .then((v) => { cv = v; })
       .catch((e) => {
@@ -182,7 +184,7 @@ async function boot() {
     setStatus();
     requestAnimationFrame(loop);
     if (!cv.pose && !NC) banner("姿态模型没加载成功：规则提示和建议仍可用，刷新页面可重试", 10000);
-    if (NC) banner("原生预览版：变焦 / 拍照已走系统相机（全像素），姿态分析下一步接入", 6000);
+    if (NC) banner("原生相机版：预览 / 变焦 / 全像素拍照 / 姿态分析都走系统相机", 5000);
     if (!S.hasKey && !S.mock && !S.backendDown) banner("规则提示和姿势引导已可用；点右侧 ⚙️ 填 API Key 开启 GLM 建议", 8000);
     const cap = S.zoomCap;
     toast(NC && cap ? `原生相机 · 变焦 ${fmtZoom(cap.min)}–${fmtZoom(cap.max)}` : cap ? `检测到硬件变焦 ${fmtZoom(cap.min)}–${fmtZoom(cap.max)}${S.lenses.length > 1 ? `，${S.lenses.length} 个摄像头` : ""}` : "设备没开放硬件变焦，用数字变焦", 3500);
@@ -246,9 +248,58 @@ async function startCameraNative() {
   document.documentElement.classList.add("nativeCam");
   video.hidden = true;
   ncSetFit(S.fitCover).catch(() => {});
+  S.ncCropKey = "";
+  listenNative();
   buildZoomUI();
   $("btnLens").hidden = true;
   updateVideoTransform();
+}
+
+// 原生推过来的两类数据：关键点（整幅归一化，和 Chrome 视频帧的约定一致）和可见区域缩略图
+function listenNative() {
+  if (S.ncListening) return;
+  S.ncListening = true;
+  ncOnPose((ev) => {
+    if (ev.error) {
+      console.warn(ev.error);
+      banner("⚠ " + ev.error, 8000);
+      return;
+    }
+    S.ncPose = Array.isArray(ev.lms) && ev.lms.length ? ev.lms.map(([x, y, z, visibility]) => ({ x, y, z, visibility: visibility ?? 0 })) : null;
+    S.ncPoseSeq++;
+  }).catch((e) => console.warn("姿态事件没挂上", e));
+  ncOnFrame((ev) => onNativeThumb(ev)).catch((e) => console.warn("缩略图事件没挂上", e));
+}
+
+// 96×54 RGB（base64）→ RGBA → 复用 cv.js 的像素统计
+const ncRgba = new Uint8ClampedArray(96 * 54 * 4);
+function onNativeThumb(ev) {
+  const n = (ev.w | 0) * (ev.h | 0);
+  if (n !== 96 * 54 || typeof ev.rgb !== "string") return;
+  const bin = atob(ev.rgb);
+  if (bin.length < n * 3) return;
+  const out = ncRgba;
+  for (let i = 0, j = 0; i < n; i++, j += 4) {
+    out[j] = bin.charCodeAt(i * 3);
+    out[j + 1] = bin.charCodeAt(i * 3 + 1);
+    out[j + 2] = bin.charCodeAt(i * 3 + 2);
+    out[j + 3] = 255;
+  }
+  const c = S.crop, fw = S.nativeFrame.videoWidth, fh = S.nativeFrame.videoHeight;
+  const pix = analyzePixels(out, c ? (c.x1 - c.x0) * fw : fw, c ? (c.y1 - c.y0) * fh : fh);
+  if (pix) {
+    S.ncPix = pix;
+    S.ncPixSeq++;
+  }
+}
+
+// 取景框露出的区域变了（切画幅 / 缩放）就告诉原生，像素分析只看这一块
+function syncNativeCrop() {
+  const c = S.crop;
+  const key = c ? `${r2(c.x0)},${r2(c.y0)},${r2(c.x1)},${r2(c.y1)}` : "";
+  if (key === S.ncCropKey) return;
+  S.ncCropKey = key;
+  ncSetCrop(c).catch(() => {});
 }
 
 async function startCamera() {
@@ -551,61 +602,54 @@ function bindGestures() {
 }
 
 // ---------- 主循环 ----------
-let lastPose = 0, lastPix = 0, lastCls = 0, lastUI = 0, lastVideoT = -1, lastGuess = 0, poseFails = 0;
+let lastPose = 0, lastPix = 0, lastCls = 0, lastUI = 0, lastVideoT = -1, lastGuess = 0, poseFails = 0, lastPoseSeq = 0, lastPixSeq = 0;
 function loop(now) {
   requestAnimationFrame(loop);
   if (!S.ready) return;
+  let digital = false;
   if (NC) {
-    // 原生预览：叠加层按原生给的画幅摆（和 PreviewView 一样居中 / 铺满），只画网格；姿态分析第二步接入
+    // 原生预览：叠加层按原生给的画幅摆（和 PreviewView 一样居中 / 铺满）
     if (!S.nativeFrame || !ov.fit(S.nativeFrame, 1, S.fitCover)) return;
-    S.crop = ov.crop;
-    ov.draw(S);
-    return;
+  } else {
+    if (video.readyState < 2) return;
+    digital = !S.zoomHW && S.zoom > 1.001;
+    if (!ov.fit(video, digital ? S.zoom : 1, S.fitCover)) return;
   }
-  if (video.readyState < 2) return;
-  const digital = !S.zoomHW && S.zoom > 1.001;
-  if (!ov.fit(video, digital ? S.zoom : 1, S.fitCover)) return;
   S.crop = ov.crop; // 取景框实际露出的区域：全屏裁切或数字变焦时比整幅小，规则/分类/拍照都按它来
+  if (NC) syncNativeCrop();
 
-  if (cv.pose && now - lastPose >= 90 && video.currentTime !== lastVideoT) {
-    lastVideoT = video.currentTime;
-    lastPose = now;
-    let res = null;
-    try { res = cv.pose.detectForVideo(video, now); poseFails = 0; } catch (e) { console.warn(e); if (++poseFails === 3) cv.useCPU().catch(() => {}); }
-    const lms = res?.landmarks?.[0];
-    S.person = lms ? normalizePose(lms, { front: S.front, W: video.videoWidth, H: video.videoHeight }) : null;
-    S.personView = remapPerson(S.person, S.crop);
-    if (S.person && S.selectedPose) {
-      S.matchInfo = matchPose(S.person, S.selectedPose);
-      S.match = r2(S.matchInfo.score);
-    } else { S.match = null; S.matchInfo = null; }
-    if (S.person && now - lastGuess > 700) {
-      lastGuess = now;
-      const b = bestPose(S.person);
-      S.poseGuess = b ? { id: b.tpl.id, name: b.tpl.name, score: r2(b.m.score) } : null;
-    } else if (!S.person) S.poseGuess = null;
-    S.frames++;
-  }
-
-  if (now - lastPix >= 450) {
-    lastPix = now;
-    S.pix = analyzeFrame(video, S.front, S.crop);
-    if (S.pix?.horizon) S.pix.horizon.hide = !!(S.personView && S.personView.height_ratio > 0.5); // 半身/特写里地平线没意义，肩线常被误判
-    const f = S.personView?.face;
-    if (S.pix && f) {
-      S.faceLum = regionLum(f.x - f.r * 0.8, f.y - f.r * 0.8, f.x + f.r * 0.8, f.y + f.r * 0.8);
-      S.bgLum = S.pix.border_lum;
-      S.backlight = !!(S.faceLum != null && S.faceLum < S.bgLum * 0.55 && S.bgLum > 0.42);
-    } else { S.faceLum = S.bgLum = null; S.backlight = false; }
-  }
-
-  if (cv.classifier && now - lastCls >= 3000 && !S.classifying) {
-    lastCls = now;
-    S.classifying = true;
-    const run = () => {
-      try { S.labels = classifyFrame(cv.classifier, video, S.front, S.crop); } catch (e) { console.warn("分类失败，关闭", e); cv.classifier = null; } finally { S.classifying = false; }
-    };
-    if (window.requestIdleCallback) requestIdleCallback(run, { timeout: 1500 }); else setTimeout(run, 60);
+  if (NC) {
+    // 原生约 10 fps 推关键点、约 4.5 fps 推缩略图；这里按原来的节奏消费，seq 没变就不重复算
+    if (S.ncPoseSeq !== lastPoseSeq && now - lastPose >= 90) {
+      lastPoseSeq = S.ncPoseSeq;
+      lastPose = now;
+      consumePose(S.ncPose);
+    }
+    if (S.ncPixSeq !== lastPixSeq && now - lastPix >= 450) {
+      lastPixSeq = S.ncPixSeq;
+      lastPix = now;
+      consumePix(S.ncPix);
+    }
+  } else {
+    if (cv.pose && now - lastPose >= 90 && video.currentTime !== lastVideoT) {
+      lastVideoT = video.currentTime;
+      lastPose = now;
+      let res = null;
+      try { res = cv.pose.detectForVideo(video, now); poseFails = 0; } catch (e) { console.warn(e); if (++poseFails === 3) cv.useCPU().catch(() => {}); }
+      consumePose(res?.landmarks?.[0]);
+    }
+    if (now - lastPix >= 450) {
+      lastPix = now;
+      consumePix(analyzeFrame(video, S.front, S.crop));
+    }
+    if (cv.classifier && now - lastCls >= 3000 && !S.classifying) {
+      lastCls = now;
+      S.classifying = true;
+      const run = () => {
+        try { S.labels = classifyFrame(cv.classifier, video, S.front, S.crop); } catch (e) { console.warn("分类失败，关闭", e); cv.classifier = null; } finally { S.classifying = false; }
+      };
+      if (window.requestIdleCallback) requestIdleCallback(run, { timeout: 1500 }); else setTimeout(run, 60);
+    }
   }
 
   if (now - lastUI >= 250) {
@@ -618,6 +662,42 @@ function loop(now) {
   }
 
   ov.draw(S);
+}
+
+// 一组关键点（整幅归一化、未镜像）→ 人物几何；没有人在画面里就清空
+function consumePose(lms) {
+  const W = NC ? S.nativeFrame.videoWidth : video.videoWidth, H = NC ? S.nativeFrame.videoHeight : video.videoHeight;
+  S.person = lms ? normalizePose(lms, { front: S.front, W, H }) : null;
+  S.personView = remapPerson(S.person, S.crop);
+  if (S.person && S.selectedPose) {
+    S.matchInfo = matchPose(S.person, S.selectedPose);
+    S.match = r2(S.matchInfo.score);
+  } else {
+    S.match = null;
+    S.matchInfo = null;
+  }
+  const now = performance.now();
+  if (S.person && now - lastGuess > 700) {
+    lastGuess = now;
+    const b = bestPose(S.person);
+    S.poseGuess = b ? { id: b.tpl.id, name: b.tpl.name, score: r2(b.m.score) } : null;
+  } else if (!S.person) S.poseGuess = null;
+  S.frames++;
+}
+
+// 一帧像素统计 → 光线方向 / 脸部逆光判断
+function consumePix(pix) {
+  S.pix = pix;
+  if (S.pix?.horizon) S.pix.horizon.hide = !!(S.personView && S.personView.height_ratio > 0.5); // 半身/特写里地平线没意义，肩线常被误判
+  const f = S.personView?.face;
+  if (S.pix && f) {
+    S.faceLum = regionLum(f.x - f.r * 0.8, f.y - f.r * 0.8, f.x + f.r * 0.8, f.y + f.r * 0.8);
+    S.bgLum = S.pix.border_lum;
+    S.backlight = !!(S.faceLum != null && S.faceLum < S.bgLum * 0.55 && S.bgLum > 0.42);
+  } else {
+    S.faceLum = S.bgLum = null;
+    S.backlight = false;
+  }
 }
 
 // 数字变焦时，把人物坐标换算到用户实际看到的裁切区域

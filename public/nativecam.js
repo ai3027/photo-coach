@@ -1,6 +1,6 @@
 // 原生相机层（APK 内）：预览、变焦、拍照交给 Kotlin/Java 的 CameraX（NativeCamera 插件），
 // WebView 透明叠在预览上只画 HUD。网页版没有这个插件，仍走 getUserMedia。
-// 第一步只做预览 + 变焦 + 全像素拍照；姿态 / 像素分析还是空，第二步从原生 ImageAnalysis 推过来。
+// 分析也在这里：原生 ImageAnalysis 跑 MediaPipe 姿态 + 出 96×54 缩略图，以 "pose" / "frame" 事件推给 JS。
 
 export const hasNativeCam = () =>
   typeof window !== "undefined" && !!window.Capacitor?.isNativePlatform?.() && !!window.Capacitor?.Plugins?.NativeCamera;
@@ -30,6 +30,20 @@ export function ncSetFit(cover) {
 export async function ncCapture({ save = true, thumbWidth = 0, crop = null } = {}) {
   const r = await call("capture", { save, thumbWidth, crop });
   return { width: r.width, height: r.height, thumb: r.thumb || null };
+}
+
+/** 姿态关键点事件（约 10 fps）：ev.lms = [[x,y,z,visibility]×33]（整幅归一化、不镜像）或 null；ev.error 为加载/推理错误 */
+export function ncOnPose(cb) {
+  return plugin().addListener("pose", (ev) => cb(ev));
+}
+
+/** 像素缩略图事件（约 4.5 fps）：ev = { w: 96, h: 54, rgb: base64(RGB) }，已经是取景框可见区域、前置已镜像 */
+export function ncOnFrame(cb) {
+  return plugin().addListener("frame", (ev) => cb(ev));
+}
+
+export function ncSetCrop(crop) {
+  return call("setCrop", { crop: crop || null });
 }
 
 /** 插件拒绝时的友好提示 */
