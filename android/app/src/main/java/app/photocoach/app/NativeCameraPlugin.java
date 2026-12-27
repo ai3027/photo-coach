@@ -104,43 +104,73 @@ public class NativeCameraPlugin extends Plugin {
             call.reject("PERMISSION");
             return;
         }
-        final PreviewView pv = previewView();
-        if (pv == null) {
-            call.reject("预览层没有初始化");
-            return;
-        }
-        final ListenableFuture<ProcessCameraProvider> fut = ProcessCameraProvider.getInstance(getContext());
-        fut.addListener(() -> {
+        main.post(() -> {
             try {
+                PreviewView pv = previewView();
+                if (pv == null) {
+                    call.reject("预览层没有初始化");
+                    return;
+                }
+                ListenableFuture<ProcessCameraProvider> fut = ProcessCameraProvider.getInstance(getContext());
                 provider = fut.get();
                 bind(pv);
                 call.resolve(describe());
             } catch (Throwable e) {
                 call.reject("相机启动失败：" + e);
             }
-        }, ContextCompat.getMainExecutor(getContext()));
+        });
+    }
+
+    @Override
+    public void handleOnDestroy() {
+        main.post(() -> {
+            try {
+                if (provider != null) provider.unbindAll();
+            } catch (Throwable ignore) {
+            }
+            camera = null;
+            imageCapture = null;
+        });
     }
 
     @PluginMethod
     public void stop(PluginCall call) {
-        if (provider != null) provider.unbindAll();
-        camera = null;
-        call.resolve();
+        main.post(() -> {
+            try {
+                if (provider != null) provider.unbindAll();
+                camera = null;
+                imageCapture = null;
+                call.resolve();
+            } catch (Throwable e) {
+                call.reject("相机关闭失败：" + e);
+            }
+        });
     }
 
     @PluginMethod
     public void setZoom(PluginCall call) {
         Float ratio = call.getFloat("ratio");
-        if (ratio == null || camera == null) {
+        if (ratio == null) {
             call.reject("相机没就绪");
             return;
         }
-        ZoomState z = camera.getCameraInfo().getZoomState().getValue();
-        float r = Math.max(z.getMinZoomRatio(), Math.min(z.getMaxZoomRatio(), ratio));
-        camera.getCameraControl().setZoomRatio(r);
-        JSObject ret = new JSObject();
-        ret.put("zoom", r);
-        call.resolve(ret);
+        main.post(() -> {
+            try {
+                Camera current = camera;
+                if (current == null) {
+                    call.reject("相机没就绪");
+                    return;
+                }
+                ZoomState z = current.getCameraInfo().getZoomState().getValue();
+                float r = Math.max(z.getMinZoomRatio(), Math.min(z.getMaxZoomRatio(), ratio));
+                current.getCameraControl().setZoomRatio(r);
+                JSObject ret = new JSObject();
+                ret.put("zoom", r);
+                call.resolve(ret);
+            } catch (Throwable e) {
+                call.reject("变焦失败：" + e);
+            }
+        });
     }
 
     @PluginMethod
@@ -151,13 +181,13 @@ public class NativeCameraPlugin extends Plugin {
             return;
         }
         facing = front ? CameraSelector.LENS_FACING_FRONT : CameraSelector.LENS_FACING_BACK;
-        final PreviewView pv = previewView();
-        if (provider == null || pv == null) {
-            call.reject("相机没就绪");
-            return;
-        }
         main.post(() -> {
             try {
+                PreviewView pv = previewView();
+                if (provider == null || pv == null) {
+                    call.reject("相机没就绪");
+                    return;
+                }
                 bind(pv);
                 call.resolve(describe());
             } catch (Throwable e) {
@@ -171,9 +201,15 @@ public class NativeCameraPlugin extends Plugin {
     public void setFit(PluginCall call) {
         Boolean c = call.getBoolean("cover");
         cover = c != null && c;
-        PreviewView pv = previewView();
-        if (pv != null) pv.setScaleType(cover ? PreviewView.ScaleType.FILL_CENTER : PreviewView.ScaleType.FIT_CENTER);
-        call.resolve();
+        main.post(() -> {
+            try {
+                PreviewView pv = previewView();
+                if (pv != null) pv.setScaleType(cover ? PreviewView.ScaleType.FILL_CENTER : PreviewView.ScaleType.FIT_CENTER);
+                call.resolve();
+            } catch (Throwable e) {
+                call.reject("切换画幅失败：" + e);
+            }
+        });
     }
 
     /**
