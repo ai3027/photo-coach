@@ -31,6 +31,8 @@ const S = {
   tele: null, wideId: null, onTele: false, teleProbed: false, teleLockUntil: 0, switching: false,
   // 取景画幅：false = 整幅 4:3 全露出（上下留黑边，同原生默认）；true = 全屏铺满、裁两侧
   fitCover: localStorage.getItem("pc.fitCover") === "1",
+  // 倒计时拍照：0 关闭；3/5/10 秒。按快门 → 倒数 → 拍，倒数中再按一次取消
+  timer: +(localStorage.getItem("pc.timer") || 0),
   // 原生模式：关键点和像素缩略图由原生推过来，loop 按原节奏消费（seq 变了才算新数据）
   nativeFrame: null, ncPose: null, ncPoseSeq: 0, ncPix: null, ncPixSeq: 0, ncCropKey: "", ncListening: false,
 };
@@ -907,7 +909,9 @@ function buildUI() {
     if (S.muted) $("advice").hidden = true;
     setStatus();
   });
-  $("btnShutter").addEventListener("click", capture);
+  $("btnShutter").addEventListener("click", () => capture());
+  $("btnTimer").addEventListener("click", cycleTimer);
+  updateTimerUI();
   $("btnInspire").addEventListener("click", () => inspire());
   $("btnLook").addEventListener("click", () => look("flash"));
   $("btnPoses").addEventListener("click", openPoseSheet);
@@ -920,6 +924,7 @@ function buildUI() {
     if (e.key === "h") $("btnHorizon").click();
     if (e.key === "f") $("btnFlip").click();
     if (e.key === "a") $("btnFit").click();
+    if (e.key === "t") $("btnTimer").click();
     if (e.key === "+" || e.key === "=") setZoom(S.zoom + 0.5);
     if (e.key === "-") setZoom(S.zoom - 0.5);
     if (e.key === " ") { e.preventDefault(); capture(); }
@@ -974,7 +979,77 @@ function drawMini(canvas, tpl) {
 }
 
 // ---------- 拍照 ----------
-async function capture() {
+// ---------- 倒计时拍照 ----------
+const TIMERS = [0, 3, 5, 10];
+let cd = null; // 倒计时进行中的句柄
+function cycleTimer() {
+  const i = TIMERS.indexOf(S.timer);
+  S.timer = TIMERS[(i + 1) % TIMERS.length];
+  localStorage.setItem("pc.timer", String(S.timer));
+  updateTimerUI();
+  toast(S.timer ? `倒计时 ${S.timer} 秒：按快门后倒数，再按一次取消` : "倒计时已关", 2200);
+}
+function updateTimerUI() {
+  $("timerLabel").textContent = S.timer ? `${S.timer}s` : "倒计时";
+  $("btnTimer").classList.toggle("on", S.timer > 0);
+}
+// 轻轻"哔"一声：倒数每秒一下，拍的那一下高一点
+let beepCtx = null;
+function beep(final) {
+  try {
+    beepCtx = beepCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = beepCtx.createOscillator(), g = beepCtx.createGain();
+    o.frequency.value = final ? 1320 : 880;
+    g.gain.setValueAtTime(0.0001, beepCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.18, beepCtx.currentTime + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, beepCtx.currentTime + (final ? 0.25 : 0.12));
+    o.connect(g).connect(beepCtx.destination);
+    o.start();
+    o.stop(beepCtx.currentTime + (final ? 0.3 : 0.15));
+  } catch {}
+}
+function runCountdown(seconds) {
+  return new Promise((resolve) => {
+    const el = $("countdown");
+    let n = seconds;
+    cd = { cancelled: false };
+    const tick = () => {
+      if (cd.cancelled) {
+        el.hidden = true;
+        cd = null;
+        toast("已取消", 1000);
+        resolve(false);
+        return;
+      }
+      if (n <= 0) {
+        el.hidden = true;
+        cd = null;
+        beep(true);
+        resolve(true);
+        return;
+      }
+      el.textContent = String(n);
+      el.hidden = false;
+      el.style.animation = "none";
+      void el.offsetWidth;
+      el.style.animation = "";
+      beep(false);
+      n--;
+      setTimeout(tick, 1000);
+    };
+    tick();
+  });
+}
+
+async function capture(opts = {}) {
+  if (S.timer > 0 && !opts.now) {
+    if (cd) {
+      cd.cancelled = true; // 倒数中再按一次 = 取消
+      return;
+    }
+    const ok = await runCountdown(S.timer);
+    if (!ok) return;
+  }
   if (NC) {
     if (capture.busy) return;
     capture.busy = true;

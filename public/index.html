@@ -49,12 +49,16 @@
     </div>
     <div class="zoombar" id="zoombar" hidden></div>
     <div class="controls">
-      <button class="round" id="btnInspire" title="GLM-5.4 出一套拍摄方案"><span class="ico">💡</span><span>灵感</span></button>
+      <div class="ctl-group"><button class="round" id="btnInspire" title="GLM-5.4 出一套拍摄方案"><span class="ico">💡</span><span>灵感</span></button></div>
       <button class="shutter" id="btnShutter" aria-label="拍照"></button>
-      <button class="round" id="btnMute" title="关掉 GLM 实时建议"><span class="ico">💬</span><span>静音</span></button>
+      <div class="ctl-group">
+        <button class="round" id="btnTimer" title="倒计时拍照 (T)"><span class="ico">⏱</span><span id="timerLabel">倒计时</span></button>
+        <button class="round" id="btnMute" title="关掉 GLM 实时建议"><span class="ico">💬</span><span>静音</span></button>
+      </div>
     </div>
   </section>
 
+  <div class="countdown" id="countdown" hidden></div>
   <div class="sheet" id="poseSheet" hidden>
     <div class="sheet-head"><b>🧍 姿势库</b><span class="sheet-sub">选一个，取景器里会出现虚线人，照着摆</span><button class="close" id="poseClose">✕</button></div>
     <div class="pose-list" id="poseList"></div>
