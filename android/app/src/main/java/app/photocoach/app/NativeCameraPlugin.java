@@ -66,6 +66,7 @@ public class NativeCameraPlugin extends Plugin {
     private FrameAnalyzer analyzer = null;
     private String processing = "standard"; // standard / auto / hdr / night：厂商扩展有没有用上
     private ExtensionsManager extManager = null;
+    private boolean useExtensions = false; // 厂商 AI/HDR/夜景：会带小米自己的偏红调色，默认关，用户在画幅按钮里选
     private LevelSensor level = null;
     private TextToSpeech tts = null;
     private boolean ttsReady = false;
@@ -311,6 +312,30 @@ public class NativeCameraPlugin extends Plugin {
         call.resolve();
     }
 
+    /** 开/关厂商扩展（AI/HDR/夜景）。绑定时要重绑相机，返回当前生效的处理方式 */
+    @PluginMethod
+    public void setProcessing(PluginCall call) {
+        Boolean on = call.getBoolean("extensions");
+        if (on == null) {
+            call.reject("缺少 extensions");
+            return;
+        }
+        main.post(() -> {
+            try {
+                if (useExtensions != on) {
+                    useExtensions = on;
+                    PreviewView pv = previewView();
+                    if (provider != null && pv != null) bind(pv);
+                }
+                JSObject r = new JSObject();
+                r.put("processing", processing);
+                call.resolve(r);
+            } catch (Throwable e) {
+                call.reject("切换处理方式失败：" + e);
+            }
+        });
+    }
+
     /** 取景框实际露出的区域（归一化 x0,y0,x1,y1），像素分析只看这一块；整幅可见时传 null */
     @PluginMethod
     public void setCrop(PluginCall call) {
@@ -412,7 +437,7 @@ public class NativeCameraPlugin extends Plugin {
         CameraSelector base = new CameraSelector.Builder().requireLensFacing(facing).build();
         // 优先用厂商扩展（夜景 / HDR 多帧合成），成片明显更干净；扩展和实时分析不能共存时退回标准处理
         processing = "standard";
-        String ext = pickExtension(base, true);
+        String ext = useExtensions ? pickExtension(base, true) : null;
         if (ext != null) {
             try {
                 camera = provider.bindToLifecycle(getActivity(), extensionSelector(base, ext), preview, imageCapture, analysis);

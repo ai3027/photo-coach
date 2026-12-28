@@ -66,6 +66,11 @@ export function ncSetDisplayRotation(angle) {
   return call("setDisplayRotation", { rotation: Math.round((((angle % 360) + 360) % 360) / 90) });
 }
 
+/** 开/关厂商扩展（AI/HDR/夜景），会重绑相机；返回当前生效的处理方式 */
+export function ncSetProcessing(on) {
+  return call("setProcessing", { extensions: !!on });
+}
+
 export function ncSetCrop(crop) {
   return call("setCrop", { crop: crop || null });
 }

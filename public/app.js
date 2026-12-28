@@ -3,7 +3,7 @@ import { createCV, analyzeFrame, analyzePixels, classifyFrame, regionLum } from 
 import { POSES, normalizePose, matchPose, bestPose, ghostPoints, GHOST_LINKS, POSE_OK, POSE_OFF } from "/poses.js";
 import { evaluateRules, guessScene, SCENES, SCENE_ICON } from "/rules.js";
 import { Overlay } from "/overlay.js";
-import { hasNativeCam, ncStart, ncSetZoom, ncSetFit, ncCapture, ncError, ncOnPose, ncOnFrame, ncOnLabels, ncSetCrop, ncOnLevel, ncSpeak, ncStopSpeak, ncSetDisplayRotation } from "/nativecam.js";
+import { hasNativeCam, ncStart, ncSetZoom, ncSetFit, ncCapture, ncError, ncOnPose, ncOnFrame, ncOnLabels, ncSetCrop, ncOnLevel, ncSpeak, ncStopSpeak, ncSetDisplayRotation, ncSetProcessing } from "/nativecam.js";
 import { NATIVE, fetchJSON, loadConfig, getSettings, saveSettings as saveSettingsApi, runAdvice, runInspire, runLook, runTest, savePhotoNative } from "/api.js";
 
 const $ = (id) => document.getElementById(id);
@@ -36,7 +36,7 @@ const S = {
   // 水平仪（原生加速度计给的滚转角，度）与语音播报开关
   level: null, voice: localStorage.getItem("pc.voice") === "1",
   processing: "standard", // 原生成片的处理方式：standard / auto / hdr / night（厂商扩展）
-  captureMode: localStorage.getItem("pc.captureMode") || "preview", // preview = 存取景器那一路；full = 系统全像素静态图
+  captureMode: localStorage.getItem("pc.captureMode") || "preview", // preview = 缩图+锐化；full = 全像素；full+ = 全像素+厂商 AI（偏红调色）
   // 原生模式：关键点和像素缩略图由原生推过来，loop 按原节奏消费（seq 变了才算新数据）
   nativeFrame: null, ncPose: null, ncPoseSeq: 0, ncPix: null, ncPixSeq: 0, ncCropKey: "", ncListening: false,
 };
@@ -966,17 +966,33 @@ function buildUI() {
   // 远程快门：APK 里音量键 / 耳机线控由原生抛成这个事件
   window.addEventListener("photocoachShutter", () => capture());
   $("btnVoice").classList.toggle("on", S.voice);
+  const MODES = [
+    { id: "preview", name: "预览风", desc: "1440p · 锐化 + 对比度，接近取景器观感" },
+    { id: "full", name: "全像素", desc: "系统静态图，1200 万 / 3200 万像素，色彩最「朴素」" },
+    { id: "full+", name: "全像素+厂商AI", desc: "小米的 HDR/夜景多帧算法，肤色偏红、阴影发粉" },
+  ];
+  const modeOf = () => MODES.find((m) => m.id === S.captureMode) || MODES[0];
   const applyQuality = () => {
-    $("btnQuality").classList.toggle("on", S.captureMode === "full");
-    $("btnQuality").title = S.captureMode === "preview" ? "成片：预览风（1440p，轻锐化，观感接近取景器）。点切到全像素 (Q)" : "成片：全像素（系统静态图，可带厂商夜景/HDR）。点切到预览风 (Q)";
+    $("btnQuality").classList.toggle("on", S.captureMode !== "preview");
+    $("btnQuality").title = `成片：${modeOf().name}（${modeOf().desc}）。点切换 (Q)`;
   };
   if (!NC) $("btnQuality").hidden = true;
   applyQuality();
-  $("btnQuality").addEventListener("click", () => {
-    S.captureMode = S.captureMode === "preview" ? "full" : "preview";
+  $("btnQuality").addEventListener("click", async () => {
+    const i = MODES.findIndex((m) => m.id === S.captureMode);
+    S.captureMode = MODES[(i + 1) % MODES.length].id;
     localStorage.setItem("pc.captureMode", S.captureMode);
     applyQuality();
-    toast(S.captureMode === "preview" ? "成片：预览风 · 1440p 轻锐化" : "成片：全像素 · 系统静态图，夜景/HDR 可用", 2400);
+    const m = modeOf();
+    toast(`成片：${m.name} · ${m.desc}`, 2600);
+    // 厂商 AI 要在绑定相机时开关，切换后重绑一次
+    try {
+      const r = await ncSetProcessing(S.captureMode === "full+");
+      S.processing = r.processing || "standard";
+      if (!S.inFlight) setStatus();
+    } catch (e) {
+      console.warn("切换处理方式失败", e);
+    }
   });
   $("btnVoice").addEventListener("click", () => {
     S.voice = !S.voice;
@@ -1145,7 +1161,7 @@ async function capture(opts = {}) {
     try {
       const snap = takeSnap();
       const r = await ncCapture({ save: true, crop: S.crop, thumbWidth: 1280, mode: S.captureMode });
-      toast(`已存到相册 · PhotoCoach ${r.width}×${r.height} ${S.captureMode === "preview" ? "预览风" : "全像素"}`);
+      toast(`已存到相册 · PhotoCoach ${r.width}×${r.height} ${modeOf().name}`);
       if (r.thumb) showReviewThumb(r.thumb, snap);
     } catch (e) {
       banner("拍照失败：" + ncError(e), 6000);
