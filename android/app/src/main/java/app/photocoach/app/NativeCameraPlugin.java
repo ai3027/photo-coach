@@ -505,11 +505,19 @@ public class NativeCameraPlugin extends Plugin {
             int ym = Math.max(0, y - 1), yp = Math.min(sh - 1, y + 1);
             for (int x = 0; x < sw; x++) blur2[y * sw + x] = (blur[ym * sw + x] + 2 * blur[y * sw + x] + blur[yp * sw + x]) >> 2;
         }
-        final float amount = 0.55f;
+        // 三个旋钮：锐化强度、对比度、饱和度。取景器观感 ≈ 1.0 / 1.08 / 1.06；过了会有白边就说一声调回来
+        final float amount = 1.0f, contrast = 1.08f, saturation = 1.06f;
         for (int i = 0; i < px.length; i++) {
             float d = (lum[i] - blur2[i]) * amount;
-            int r = (int) (((px[i] >> 16) & 0xff) + d), g = (int) (((px[i] >> 8) & 0xff) + d), b = (int) ((px[i] & 0xff) + d);
-            px[i] = 0xff000000 | (clamp(r) << 16) | (clamp(g) << 8) | clamp(b);
+            float r = ((px[i] >> 16) & 0xff) + d, g = ((px[i] >> 8) & 0xff) + d, b = (px[i] & 0xff) + d;
+            r = (r - 128) * contrast + 128;
+            g = (g - 128) * contrast + 128;
+            b = (b - 128) * contrast + 128;
+            float l = 0.299f * r + 0.587f * g + 0.114f * b;
+            r = l + (r - l) * saturation;
+            g = l + (g - l) * saturation;
+            b = l + (b - l) * saturation;
+            px[i] = 0xff000000 | (clamp((int) r) << 16) | (clamp((int) g) << 8) | clamp((int) b);
         }
         Bitmap out = Bitmap.createBitmap(px, sw, sh, Bitmap.Config.ARGB_8888);
         if (small != src) small.recycle();
