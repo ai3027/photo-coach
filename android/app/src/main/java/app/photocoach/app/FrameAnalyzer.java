@@ -350,9 +350,13 @@ final class FrameAnalyzer implements ImageAnalysis.Analyzer {
                 int uvX = (uvX0 + (i >> 1));
                 int U = uBuf.get(uvRowOff + uvX * uPix) & 0xff;
                 int V = vBuf.get(uvRowOffV + uvX * vPix) & 0xff;
-                int r = Y + ((int) (1.402f * (V - 128)));
-                int g = Y - ((int) (0.344136f * (U - 128) + 0.714136f * (V - 128)));
-                int b = Y + ((int) (1.772f * (U - 128)));
+                // 相机 YUV 是有限范围（黑 16 / 白 235）：先展开到全范围，再按 BT.601 转 RGB。
+                // 少了展开这一步就会发灰发粉、黑位抬高（踩过）
+                float fy = (Y - 16) * 1.164f;
+                float fu = U - 128, fv = V - 128;
+                int r = (int) (fy + 1.596f * fv);
+                int g = (int) (fy - 0.391f * fu - 0.813f * fv);
+                int b = (int) (fy + 2.018f * fu);
                 out[j * w + i] = 0xff000000 | (clamp(r) << 16) | (clamp(g) << 8) | clamp(b);
             }
         }
