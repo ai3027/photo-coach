@@ -21,3 +21,4 @@ android/capacitor-cordova-android-plugins/build/
 
 # 本机打包产物
 dist/
+dist/
