@@ -41,15 +41,17 @@ body.cover #cam { object-fit: cover; }
 /* ---- 底部：建议 / 提示 / 控制 ---- */
 .bottom { position: fixed; left: 0; right: 0; bottom: 0; z-index: 3; padding: 0 12px calc(var(--sab) + 12px); display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
 .bottom > * { pointer-events: auto; }
-.advice { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--info); border-radius: 14px; padding: 10px 12px; backdrop-filter: blur(10px); animation: rise 0.25s ease-out; }
-.advice.warn { border-left-color: var(--warn); }
-.advice.tip { border-left-color: var(--info); }
-.advice.info { border-left-color: var(--violet); }
-.advice.good { border-left-color: var(--ok); }
-.advice-head { font-size: 17px; font-weight: 700; line-height: 1.35; }
-.advice-tips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
-.advice-tips span { font-size: 12.5px; padding: 4px 9px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); }
-.advice-pose { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+/* GLM 实时建议：透明底，标题是带描边阴影的大字，要点是小药丸（和下方小提示同款） */
+.advice { max-width: 76%; padding: 2px 0 0 2px; animation: rise 0.25s ease-out; }
+.advice-head { font-size: 16px; font-weight: 700; line-height: 1.35; color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9), 0 0 10px rgba(0, 0, 0, 0.6); }
+.advice-head::before { content: "💬 "; }
+.advice.warn .advice-head { color: var(--warn); }
+.advice.good .advice-head { color: var(--ok); }
+.advice.info .advice-head { color: var(--violet); }
+.advice.tip .advice-head { color: var(--info); }
+.advice-tips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.advice-tips span { font-size: 12.5px; padding: 4px 10px; border-radius: 999px; background: rgba(0, 0, 0, 0.5); border: 1px solid var(--line); backdrop-filter: blur(6px); }
+.advice-pose { margin-top: 6px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; pointer-events: auto; }
 .pose-chip { padding: 6px 12px; border-radius: 999px; background: rgba(46, 230, 160, 0.18); border: 1px solid var(--ok); color: var(--ok); font-size: 13px; }
 .pose-free { font-size: 12.5px; color: rgba(255, 255, 255, 0.8); }
 .hints { display: flex; flex-direction: column; gap: 5px; align-items: flex-start; min-height: 0; }

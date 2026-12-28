@@ -21,6 +21,12 @@
   <header class="top">
     <div class="chips" id="sceneChips"></div>
     <div class="status" id="status">启动中…</div>
+    <!-- GLM 实时建议：放在上方，透明背景只留文字和小药丸，不挡画面；本地小提示留在快门上方 -->
+    <div class="advice" id="advice" hidden>
+      <div class="advice-head" id="adviceHead"></div>
+      <div class="advice-tips" id="adviceTips"></div>
+      <div class="advice-pose" id="advicePose"></div>
+    </div>
   </header>
 
   <aside class="side">
@@ -38,11 +44,6 @@
   </aside>
 
   <section class="bottom">
-    <div class="advice" id="advice" hidden>
-      <div class="advice-head" id="adviceHead"></div>
-      <div class="advice-tips" id="adviceTips"></div>
-      <div class="advice-pose" id="advicePose"></div>
-    </div>
     <div class="hints" id="hints"></div>
     <div class="match" id="match" hidden>
       <div class="match-label" id="matchLabel"></div>
