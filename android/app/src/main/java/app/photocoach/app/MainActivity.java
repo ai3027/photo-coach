@@ -38,4 +38,27 @@ public class MainActivity extends BridgeActivity {
         // 取景器一打开就要相机，直接申请运行时权限；Android 10+ 写相册不需要存储权限
         requestPermissions(new String[] { Manifest.permission.CAMERA }, 101);
     }
+
+    // 远程快门：音量键 / 耳机线控按键 = 按快门。事件抛给页面，页面调用拍照；按键在这里吃掉，不改变音量
+    @Override
+    public boolean onKeyDown(int keyCode, android.view.KeyEvent event) {
+        if (isShutterKey(keyCode)) {
+            if (event.getRepeatCount() == 0 && bridge != null) bridge.triggerWindowJSEvent("photocoachShutter", "{}");
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, android.view.KeyEvent event) {
+        if (isShutterKey(keyCode)) return true;
+        return super.onKeyUp(keyCode, event);
+    }
+
+    private static boolean isShutterKey(int keyCode) {
+        return keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP
+            || keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN
+            || keyCode == android.view.KeyEvent.KEYCODE_HEADSETHOOK
+            || keyCode == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+    }
 }

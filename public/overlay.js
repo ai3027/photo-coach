@@ -38,7 +38,12 @@ export class Overlay {
     if (!this.vw) return;
     ctx.clearRect(-this.elW, -this.elH, this.vw + 2 * this.elW, this.vh + 2 * this.elH);
     if (S.showGrid) this.grid();
-    if (S.showHorizon && S.pix?.horizon && S.pix.horizon.conf > 1.2 && !S.pix.horizon.hide) this.horizon(S.pix.horizon);
+    if (S.showHorizon) {
+      const h = S.pix?.horizon, close = !!(S.personView && S.personView.height_ratio > 0.5); // 半身/特写里地平线没意义
+      // 有加速度计水平仪（原生）就用它定角度：可靠；高度位置用图像找到的地平线，没有就画在中间
+      if (S.level != null && !close) this.horizon({ y: h && h.conf > 1.2 ? h.y : 0.5, tilt: -S.level, conf: 99, level: true });
+      else if (h && h.conf > 1.2 && !h.hide) this.horizon(h);
+    }
     if (S.selectedPose) this.ghost(S);
     if (S.showSkel && S.person) this.skeleton(S);
   }
@@ -70,7 +75,7 @@ export class Overlay {
     ctx.setLineDash([]);
     ctx.font = `${12 * u}px system-ui, sans-serif`;
     ctx.fillStyle = straight ? OK + "1)" : WARN + "1)";
-    ctx.fillText(straight ? "地平线 ✓" : `地平线歪 ${Math.abs(h.tilt).toFixed(0)}°`, 10 * u, y - 8 * u + (h.tilt > 0 ? 0 : 0));
+    ctx.fillText(h.level ? (straight ? "水平 ✓" : `手机歪 ${Math.abs(h.tilt).toFixed(0)}°`) : straight ? "地平线 ✓" : `地平线歪 ${Math.abs(h.tilt).toFixed(0)}°`, 10 * u, y - 8 * u);
   }
 
   ghost(S) {

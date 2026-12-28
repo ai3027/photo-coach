@@ -10,6 +10,9 @@ import android.media.ExifInterface;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
+import android.speech.tts.TextToSpeech;
+import android.view.Surface;
+import java.util.Locale;
 import android.util.Size;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -58,6 +61,9 @@ public class NativeCameraPlugin extends Plugin {
     private int facing = CameraSelector.LENS_FACING_BACK;
     private boolean cover = false;
     private FrameAnalyzer analyzer = null;
+    private LevelSensor level = null;
+    private TextToSpeech tts = null;
+    private boolean ttsReady = false;
 
     // ---------- 生命周期 ----------
 
@@ -119,6 +125,11 @@ public class NativeCameraPlugin extends Plugin {
                 provider = fut.get();
                 if (analyzer == null) analyzer = new FrameAnalyzer(getContext(), this::notifyListeners);
                 analyzer.setFront(facing == CameraSelector.LENS_FACING_FRONT);
+                if (level == null) {
+                    level = new LevelSensor(getContext(), this::notifyListeners);
+                    level.setDisplayRotation(getDisplayRotation());
+                    level.start();
+                }
                 bind(pv);
                 call.resolve(describe());
             } catch (Throwable e) {
@@ -137,6 +148,12 @@ public class NativeCameraPlugin extends Plugin {
             camera = null;
             imageCapture = null;
             if (analyzer != null) analyzer.close();
+            if (level != null) level.stop();
+            if (tts != null) {
+                tts.stop();
+                tts.shutdown();
+                tts = null;
+            }
         });
     }
 
@@ -202,6 +219,91 @@ public class NativeCameraPlugin extends Plugin {
                 call.reject("切换镜头失败：" + e);
             }
         });
+    }
+
+    @SuppressWarnings("deprecation")
+    private int getDisplayRotation() {
+        try {
+            return getActivity().getWindowManager().getDefaultDisplay().getRotation();
+        } catch (Throwable e) {
+            return Surface.ROTATION_0;
+        }
+    }
+
+    /** 页面转屏后重新对齐水平仪的坐标轴 */
+    @PluginMethod
+    public void setDisplayRotation(PluginCall call) {
+        Integer r = call.getInt("rotation");
+        if (level != null && r != null) level.setDisplayRotation(r);
+        call.resolve();
+    }
+
+    // ---------- 本地语音播报（系统 TTS，不联网） ----------
+
+    private synchronized TextToSpeech tts() {
+        if (tts != null) return tts;
+        try {
+            tts = new TextToSpeech(
+                getContext(),
+                status -> {
+                    ttsReady = status == TextToSpeech.SUCCESS;
+                    if (!ttsReady) {
+                        JSObject ev = new JSObject();
+                        ev.put("error", "系统语音引擎不可用（status=" + status + "）");
+                        notifyListeners("tts", ev);
+                    }
+                }
+            );
+        } catch (Throwable e) {
+            tts = null;
+        }
+        return tts;
+    }
+
+    @PluginMethod
+    public void speak(PluginCall call) {
+        String text = call.getString("text", "");
+        if (text.isEmpty()) {
+            call.resolve();
+            return;
+        }
+        TextToSpeech t = tts();
+        if (t == null) {
+            call.reject("系统没有语音合成引擎");
+            return;
+        }
+        // 引擎可能还在初始化：等一小会儿
+        long deadline = System.currentTimeMillis() + 3000;
+        while (!ttsReady && System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                break;
+            }
+        }
+        if (!ttsReady) {
+            call.reject("系统语音引擎没就绪");
+            return;
+        }
+        try {
+            Locale zh = Locale.SIMPLIFIED_CHINESE;
+            if (t.isLanguageAvailable(zh) >= TextToSpeech.LANG_AVAILABLE) t.setLanguage(zh);
+            t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "photo-coach-" + System.currentTimeMillis());
+            call.resolve();
+        } catch (Throwable e) {
+            call.reject("播报失败：" + e);
+        }
+    }
+
+    @PluginMethod
+    public void stopSpeak(PluginCall call) {
+        if (tts != null) {
+            try {
+                tts.stop();
+            } catch (Throwable ignore) {
+            }
+        }
+        call.resolve();
     }
 
     /** 取景框实际露出的区域（归一化 x0,y0,x1,y1），像素分析只看这一块；整幅可见时传 null */

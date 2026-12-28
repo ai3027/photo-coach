@@ -3,7 +3,7 @@ import { createCV, analyzeFrame, analyzePixels, classifyFrame, regionLum } from 
 import { POSES, normalizePose, matchPose, bestPose, ghostPoints, GHOST_LINKS, POSE_OK, POSE_OFF } from "/poses.js";
 import { evaluateRules, guessScene, SCENES, SCENE_ICON } from "/rules.js";
 import { Overlay } from "/overlay.js";
-import { hasNativeCam, ncStart, ncSetZoom, ncSetFit, ncCapture, ncError, ncOnPose, ncOnFrame, ncOnLabels, ncSetCrop } from "/nativecam.js";
+import { hasNativeCam, ncStart, ncSetZoom, ncSetFit, ncCapture, ncError, ncOnPose, ncOnFrame, ncOnLabels, ncSetCrop, ncOnLevel, ncSpeak, ncStopSpeak, ncSetDisplayRotation } from "/nativecam.js";
 import { NATIVE, fetchJSON, loadConfig, getSettings, saveSettings as saveSettingsApi, runAdvice, runInspire, runLook, runTest, savePhotoNative } from "/api.js";
 
 const $ = (id) => document.getElementById(id);
@@ -33,6 +33,8 @@ const S = {
   fitCover: localStorage.getItem("pc.fitCover") === "1",
   // 倒计时拍照：0 关闭；3/5/10 秒。按快门 → 倒数 → 拍，倒数中再按一次取消
   timer: +(localStorage.getItem("pc.timer") || 0),
+  // 水平仪（原生加速度计给的滚转角，度）与语音播报开关
+  level: null, voice: localStorage.getItem("pc.voice") === "1",
   // 原生模式：关键点和像素缩略图由原生推过来，loop 按原节奏消费（seq 变了才算新数据）
   nativeFrame: null, ncPose: null, ncPoseSeq: 0, ncPix: null, ncPixSeq: 0, ncCropKey: "", ncListening: false,
 };
@@ -271,6 +273,12 @@ function listenNative() {
     S.ncPoseSeq++;
   }).catch((e) => console.warn("姿态事件没挂上", e));
   ncOnFrame((ev) => onNativeThumb(ev)).catch((e) => console.warn("缩略图事件没挂上", e));
+  ncOnLevel((ev) => {
+    if (typeof ev.roll === "number") S.level = ev.roll;
+  }).catch((e) => console.warn("水平仪事件没挂上", e));
+  const syncRotation = () => ncSetDisplayRotation(screen.orientation?.angle ?? 0).catch(() => {});
+  screen.orientation?.addEventListener?.("change", syncRotation);
+  syncRotation();
   ncOnLabels((ev) => {
     if (ev.error) {
       console.warn(ev.error);
@@ -697,6 +705,8 @@ function consumePose(lms) {
 // 一帧像素统计 → 光线方向 / 脸部逆光判断
 function consumePix(pix) {
   S.pix = pix;
+  // 有加速度计水平仪时，规则里"地平线歪"的判断也以它为准
+  if (NC && pix && S.level != null) pix.horizon = { y: pix.horizon?.y ?? 0.5, tilt: -S.level, conf: 99, cover: 1, hide: pix.horizon?.hide };
   if (S.pix?.horizon) S.pix.horizon.hide = !!(S.personView && S.personView.height_ratio > 0.5); // 半身/特写里地平线没意义，肩线常被误判
   const f = S.personView?.face;
   if (S.pix && f) {
@@ -816,12 +826,46 @@ async function maybeAdvice(now) {
     S.adviceAt = performance.now();
     S.recent = [d.headline, ...S.recent].slice(0, 3);
     renderAdvice();
+    speakAdvice(d);
   } catch (e) {
     banner("网络错误：" + e.message, 4000);
   } finally {
     S.inFlight = false;
     setStatus();
   }
+}
+
+// ---------- 语音播报（本地 TTS，不联网）----------
+// APK 用系统 TextToSpeech（小米自带中文引擎），网页版用浏览器 speechSynthesis。念的是 GLM 给的建议文字
+async function speakAdvice(a) {
+  if (!S.voice || S.muted || !a) return;
+  const text = [a.headline, ...(a.tips || [])].filter(Boolean).join("。");
+  if (!text) return;
+  if (NC) {
+    try {
+      await ncSpeak(text);
+    } catch (e) {
+      console.warn("语音播报失败", e);
+      banner("⚠ 语音播报不可用：" + ncError(e), 5000);
+      S.voice = false;
+      $("btnVoice").classList.remove("on");
+    }
+    return;
+  }
+  try {
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "zh-CN";
+    u.rate = 1.05;
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+  } catch (e) {
+    console.warn("语音播报失败", e);
+  }
+}
+
+function stopVoice() {
+  if (NC) ncStopSpeak().catch(() => {});
+  else try { speechSynthesis.cancel(); } catch {}
 }
 
 function renderAdvice() {
@@ -906,10 +950,25 @@ function buildUI() {
   $("btnMute").addEventListener("click", () => {
     S.muted = !S.muted;
     $("btnMute").classList.toggle("on", S.muted);
-    if (S.muted) $("advice").hidden = true;
+    if (S.muted) {
+      $("advice").hidden = true;
+      stopVoice();
+    }
     setStatus();
   });
   $("btnShutter").addEventListener("click", () => capture());
+  // 远程快门：APK 里音量键 / 耳机线控由原生抛成这个事件
+  window.addEventListener("photocoachShutter", () => capture());
+  $("btnVoice").classList.toggle("on", S.voice);
+  $("btnVoice").addEventListener("click", () => {
+    S.voice = !S.voice;
+    localStorage.setItem("pc.voice", S.voice ? "1" : "0");
+    $("btnVoice").classList.toggle("on", S.voice);
+    if (S.voice) {
+      toast("语音播报已开：GLM 建议会念出来", 2200);
+      if (S.advice) speakAdvice(S.advice);
+    } else stopVoice();
+  });
   $("reviewClose").addEventListener("click", () => ($("reviewSheet").hidden = true));
   $("reviewToggle").addEventListener("click", () => {
     if (!review) return;
@@ -933,6 +992,7 @@ function buildUI() {
     if (e.key === "f") $("btnFlip").click();
     if (e.key === "a") $("btnFit").click();
     if (e.key === "t") $("btnTimer").click();
+    if (e.key === "v") $("btnVoice").click();
     if (e.key === "+" || e.key === "=") setZoom(S.zoom + 0.5);
     if (e.key === "-") setZoom(S.zoom - 0.5);
     if (e.key === " ") { e.preventDefault(); capture(); }

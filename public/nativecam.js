@@ -47,6 +47,24 @@ export function ncOnLabels(cb) {
   return plugin().addListener("labels", (ev) => cb(ev));
 }
 
+/** 水平仪事件（约 8 fps）：ev.roll = 手机右侧往下歪的度数（顺时针为正） */
+export function ncOnLevel(cb) {
+  return plugin().addListener("level", (ev) => cb(ev));
+}
+
+/** 系统本地 TTS 朗读一段文字（不联网）；引擎没就绪会 reject */
+export function ncSpeak(text) {
+  return call("speak", { text });
+}
+
+export function ncStopSpeak() {
+  return call("stopSpeak");
+}
+
+export function ncSetDisplayRotation(angle) {
+  return call("setDisplayRotation", { rotation: Math.round((((angle % 360) + 360) % 360) / 90) });
+}
+
 export function ncSetCrop(crop) {
   return call("setCrop", { crop: crop || null });
 }
