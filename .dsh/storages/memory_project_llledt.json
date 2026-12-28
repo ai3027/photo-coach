@@ -10,8 +10,9 @@
         "namespace": "project",
         "status": "approved",
         "injected": false,
+        "quarantined": false,
         "source": "agent",
-        "content": "photo-coach 本机（aarch64 Debian 12）Android 构建环境 2026-12-27 装好：JDK 21 在 /opt/jdk-21；Android SDK 在 /opt/android-sdk（cmdline-tools、platforms;android-37.0、build-tools 37.0.0/36.0.0）；AGP 用的 aapt2 官方只有 x86_64，用 qemu-user-static 跑：包装脚本 /opt/android-sdk/aapt2（设 QEMU_LD_PREFIX=/usr/x86_64-linux-gnu、LD_LIBRARY_PATH=/usr/x86_64-linux-gnu/lib，依赖 libc6-amd64-cross、libgcc-s1-amd64-cross、libstdc++6-amd64-cross），~/.gradle/gradle.properties 里 android.aapt2FromMavenOverride=/opt/android-sdk/aapt2。本地编译：export JAVA_HOME=/opt/jdk-21 ANDROID_HOME=/opt/android-sdk PATH=/opt/jdk-21/bin:$PATH；npx cap sync android 后 cd android && ./gradlew assembleDebug --no-daemon -q，约 1–2 分钟，产物 android/app/build/outputs/apk/debug/app-debug.apk。沙箱下 gradlew 需要 ~/.gradle 写权限（用 danger-full-access）。没有 KVM、没有真机，模拟器不可用，相机行为只能靠用户小米 14 验证。git：main 分支是 WebView/getUserMedia 路线，native-camera 分支是 CameraX 原生相机路线（两者都保留）。",
+        "content": "photo-coach 本机（aarch64 Debian 12）Android 构建环境 2026-12-27 装好：JDK 21 在 /opt/jdk-21；Android SDK 在 /opt/android-sdk（cmdline-tools、platforms;android-37.0、build-tools 37.0.0/36.0.0）；AGP 用的 aapt2 官方只有 x86_64，用 qemu-user-static 跑：包装脚本 /opt/android-sdk/aapt2（设 QEMU_LD_PREFIX=/usr/x86_64-linux-gnu、LD_LIBRARY_PATH=/usr/x86_64-linux-gnu/lib，依赖 libc6-amd64-cross、libgcc-s1-amd64-cross、libstdc++6-amd64-cross），~/.gradle/gradle.properties 里 android.aapt2FromMavenOverride=/opt/android-sdk/aapt2。本地编译：export JAVA_HOME=/opt/jdk-21 ANDROID_HOME=/opt/android-sdk PATH=/opt/jdk-21/bin:$PATH；或直接 scripts/apk.sh（加 --push 会把 APK 推到远端 apk 分支，手机从 https://github.com/ai3027/photo-coach/raw/apk/photo-coach.apk 装）。沙箱下 gradlew 需要 ~/.gradle 写权限（用 danger-full-access）。没有 KVM、没有真机，模拟器不可用，相机行为只能靠用户小米 14 验证。git 分支（2026-12-28 起）：main = 原生 CameraX 路线（已是主版本）；web-camera = 旧的 WebView/getUserMedia 路线，留档；native-camera 已合并删除。",
         "keywords": [
           "photo-coach",
           "android sdk",
@@ -23,11 +24,12 @@
           "本地编译",
           "gradle",
           "arm64",
-          "native-camera",
+          "main",
+          "web-camera",
           "cap sync"
         ],
         "createdAt": 1798374730547,
-        "updatedAt": 1798374730547,
+        "updatedAt": 1798432959621,
         "topic": "事实"
       },
       "216fa113-5149-4433-9f2f-a863335533ba": {

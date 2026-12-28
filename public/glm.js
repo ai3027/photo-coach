@@ -1,7 +1,7 @@
 // 原生模式下（Capacitor）在 App 内直连 GLM：走 CapacitorHttp 的原生网络栈，不受浏览器 CORS 限制。
 // 可选参数（response_format / thinking）被接口拒绝时自动降级重试，和 server.js 的逻辑一致。
 export async function chat(settings, model, messages, { maxTokens = 400, temperature = 0.4, jsonMode = true, thinking } = {}) {
-  if (!settings.apiKey) throw new Error("没有 API Key：点 ⚙️ 填一个");
+  if (!settings.apiKey && !settings.noKey) throw new Error("没有 API Key：点 ⚙️ 填一个，或勾选「本地部署模型」");
   const build = (o) => {
     const body = { model, messages, temperature, max_tokens: maxTokens, stream: false };
     if (o.jsonMode) body.response_format = { type: "json_object" };
@@ -11,18 +11,24 @@ export async function chat(settings, model, messages, { maxTokens = 400, tempera
   const attempt = async (body) => {
     const r = await window.Capacitor.Plugins.CapacitorHttp.post({
       url: settings.baseUrl.replace(/\/+$/, "") + "/chat/completions",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${settings.apiKey}` },
+      headers: { "Content-Type": "application/json", ...(settings.apiKey ? { Authorization: `Bearer ${settings.apiKey}` } : {}) },
       data: JSON.stringify(body),
       connectTimeout: 15000,
       readTimeout: settings.timeoutMs || 40000,
     });
     if (r.status < 200 || r.status >= 300) {
       const text = typeof r.data === "string" ? r.data : JSON.stringify(r.data || {});
-      throw Object.assign(new Error(`GLM ${r.status}: ${text.slice(0, 400)}`), { status: r.status });
+      throw Object.assign(new Error(`模型接口 ${r.status}: ${text.slice(0, 400)}`), { status: r.status });
     }
     const data = typeof r.data === "string" ? JSON.parse(r.data) : r.data;
     const msg = data?.choices?.[0]?.message;
-    return { content: msg?.content ?? "", usage: data?.usage };
+    // Qwen 等推理模型会把 <think>…</think> 混在 content 里（llama.cpp 不单独给 reasoning_content），去掉
+    let content = msg?.content == null ? "" : String(msg.content);
+    if (content.includes("<think>")) {
+      const end = content.lastIndexOf("</think>");
+      content = end >= 0 ? content.slice(end + "</think>".length) : "";
+    }
+    return { content: content.trim(), usage: data?.usage };
   };
   let o = { jsonMode, thinking };
   try {

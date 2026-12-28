@@ -170,3 +170,6 @@ html.nativeCam #cam { display: none; }
 body.clean .top, body.clean .side, body.clean .bottom, body.clean #overlay, body.clean .countdown, body.clean #banner, body.clean #toast { opacity: 0 !important; pointer-events: none !important; }
 .exit-clean { position: fixed; top: calc(var(--sat) + 10px); right: 12px; z-index: 9; width: 36px; height: 36px; border-radius: 50%; background: rgba(0,0,0,0.25); color: rgba(255,255,255,0.5); font-size: 15px; }
 .exit-clean[hidden] { display: none; }
+
+.chk { display: flex; align-items: center; gap: 8px; font-size: 13px; color: rgba(255,255,255,.85); margin: 8px 0 2px; }
+.chk input { width: 16px; height: 16px; }

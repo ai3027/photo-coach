@@ -15,6 +15,7 @@ export const DEFAULTS = {
   proThinking: "enabled",
   allowImage: true,
   timeoutMs: 40000,
+  noKey: false, // 本地部署模型（llama.cpp / vLLM 等 OpenAI 兼容服务），不需要 key
 };
 const KEY = "photoCoach.settings";
 export const maskKey = (k) => (!k ? "" : k.length <= 8 ? "****" : k.slice(0, 4) + "…" + k.slice(-4));
@@ -68,7 +69,7 @@ export async function loadConfig(timeoutMs = 4000) {
 export async function getSettings() {
   if (NATIVE) {
     const s = getLocalSettings();
-    return { ok: true, data: { hasKey: !!s.apiKey, keyMasked: maskKey(s.apiKey), keyFromEnv: false, baseUrl: s.baseUrl, flash: s.flashModel, pro: s.proModel, flashThinking: s.flashThinking, proThinking: s.proThinking, allowImage: s.allowImage, native: true } };
+    return { ok: true, data: { hasKey: !!s.apiKey || !!s.noKey, keyMasked: maskKey(s.apiKey), keyFromEnv: false, noKey: !!s.noKey, baseUrl: s.baseUrl, flash: s.flashModel, pro: s.proModel, flashThinking: s.flashThinking, proThinking: s.proThinking, allowImage: s.allowImage, native: true } };
   }
   return fetchJSON("/api/settings", null, 6000);
 }
@@ -81,8 +82,9 @@ export async function saveSettings(body) {
     for (const k of ["baseUrl", "flashModel", "proModel"]) if (typeof body[k] === "string" && body[k].trim()) next[k] = body[k].trim().replace(/\/+$/, "");
     for (const k of ["flashThinking", "proThinking"]) if (body[k] === "enabled" || body[k] === "disabled") next[k] = body[k];
     if (typeof body.allowImage === "boolean") next.allowImage = body.allowImage;
+    if (typeof body.noKey === "boolean") next.noKey = body.noKey;
     setLocalSettings(next);
-    return { ok: true, data: { hasKey: !!next.apiKey, keyMasked: maskKey(next.apiKey) } };
+    return { ok: true, data: { hasKey: !!next.apiKey || next.noKey, keyMasked: maskKey(next.apiKey) } };
   }
   return fetchJSON("/api/settings", body, 8000);
 }

@@ -1368,6 +1368,7 @@ function formValues() {
     flashModel: $("setFlash").value.trim(), proModel: $("setPro").value.trim(),
     flashThinking: $("setFlashThinking").value, proThinking: $("setProThinking").value,
     allowImage: $("setAllowImage").checked,
+    noKey: $("setNoKey").checked,
   };
 }
 async function openSettings() {
@@ -1391,6 +1392,7 @@ async function openSettings() {
   $("setFlashThinking").value = c.flashThinking || "disabled";
   $("setProThinking").value = c.proThinking || "enabled";
   $("setAllowImage").checked = !!c.allowImage;
+  $("setNoKey").checked = !!c.noKey;
 }
 async function testSettings() {
   const btn = $("btnTest");
@@ -1433,7 +1435,7 @@ async function saveSettings() {
     $("setTest").innerHTML = `<div class="err">${esc(r.error)}</div>`;
     return;
   }
-  toast(r.data.hasKey ? "已保存，GLM 功能开启" : "已保存（没有 key）");
+  toast(r.data.hasKey ? "已保存，AI 功能开启" : "已保存（没有 key，也没勾本地模型）");
   $("settingsSheet").hidden = true;
   await applyConfig(await loadConfig());
   setStatus();
