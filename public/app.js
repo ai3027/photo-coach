@@ -62,7 +62,7 @@ function setStatus(extra) {
   const light = S.pix ? `光从${S.pix.light_dir} ` : "";
   const z = S.zoom > 1.001 ? `${fmtZoom(S.zoom)}${S.zoomHW ? "" : " 数字"} ` : "";
   const lens = S.onTele ? "长焦 " : "";
-  const key = S.backendDown ? "后端未响应" : S.mock ? "MOCK" : S.hasKey ? (S.muted ? "静音" : "就绪") : "未配置 key";
+  const key = S.backendDown ? "后端未响应" : S.mock ? "MOCK" : S.hasKey ? (S.muted ? "建议已暂停" : "就绪") : "未配置 key";
   $("status").textContent = `${S.fps}fps · ${light}${lens}${z}· GLM ${extra || key}`;
   $("status").classList.toggle("busy", !!extra);
 }
