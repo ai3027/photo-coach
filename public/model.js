@@ -1,9 +1,10 @@
-// 原生模式下（Capacitor）在 App 内直连 GLM：走 CapacitorHttp 的原生网络栈，不受浏览器 CORS 限制。
+// 原生模式下（Capacitor）在 App 内直连模型接口（OpenAI 兼容）：走 CapacitorHttp 的原生网络栈，不受浏览器 CORS 限制。
 // 可选参数（response_format / thinking）被接口拒绝时自动降级重试，和 server.js 的逻辑一致。
 export async function chat(settings, model, messages, { maxTokens = 400, temperature = 0.4, jsonMode = true, thinking } = {}) {
   if (!settings.apiKey && !settings.noKey) throw new Error("没有 API Key：点 ⚙️ 填一个，或勾选「本地部署模型」");
+  if (!settings.baseUrl) throw new Error("没填 Base URL：点 ⚙️ 填模型接口地址，如 http://192.168.1.10:8080/v1");
   const build = (o) => {
-    const body = { model, messages, temperature, max_tokens: maxTokens, stream: false };
+    const body = { model: model || "default", messages, temperature, max_tokens: maxTokens, stream: false };
     if (o.jsonMode) body.response_format = { type: "json_object" };
     if (o.thinking) body.thinking = { type: o.thinking };
     return body;

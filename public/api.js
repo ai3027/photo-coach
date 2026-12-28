@@ -1,16 +1,16 @@
 // 双模式接口层：
 // - 浏览器模式：经 Node 后端（server.js）代理，key 在服务端
-// - 原生模式（Capacitor APK）：直连 GLM，key 存本机 localStorage
+// - 原生模式（Capacitor APK）：直连模型接口，key 存本机 localStorage
 import { adviceMessages, inspireMessages, lookMessages } from "/prompts.js";
-import { chat, extractJSON } from "/glm.js";
+import { chat, extractJSON } from "/model.js";
 
 export const NATIVE = typeof window !== "undefined" && typeof window.Capacitor?.isNativePlatform === "function" && window.Capacitor.isNativePlatform();
 
 export const DEFAULTS = {
   apiKey: "",
-  baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
-  flashModel: "glm-5.3-flash",
-  proModel: "glm-5.4",
+  baseUrl: "", // 不设默认：⚙️ 里填 OpenAI 兼容接口地址，如 http://192.168.1.10:8080/v1
+  flashModel: "", // 实时建议模型；llama.cpp 这类单模型服务可留空
+  proModel: "", // 灵感方案模型
   flashThinking: "disabled",
   proThinking: "enabled",
   allowImage: true,

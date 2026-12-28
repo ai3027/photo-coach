@@ -1,7 +1,7 @@
 {
   "name": "取景教练 · Photo Coach",
   "short_name": "取景教练",
-  "description": "AI 摄影教练：姿态引导、构图提示、GLM 实时建议",
+  "description": "AI 摄影教练：姿态引导、构图提示、AI 实时建议",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

@@ -41,7 +41,7 @@ body.cover #cam { object-fit: cover; }
 /* ---- 底部：建议 / 提示 / 控制 ---- */
 .bottom { position: fixed; left: 0; right: 0; bottom: 0; z-index: 3; padding: 0 12px calc(var(--sab) + 12px); display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
 .bottom > * { pointer-events: auto; }
-/* GLM 实时建议：透明底，标题是带描边阴影的大字，要点是小药丸（和下方小提示同款） */
+/* AI 实时建议：透明底，标题是带描边阴影的大字，要点是小药丸（和下方小提示同款） */
 .advice { max-width: 76%; padding: 2px 0 0 2px; animation: rise 0.25s ease-out; }
 .advice-head { font-size: 16px; font-weight: 700; line-height: 1.35; color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9), 0 0 10px rgba(0, 0, 0, 0.6); }
 .advice-head::before { content: "💬 "; }

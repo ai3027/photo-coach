@@ -1,4 +1,4 @@
-// Photo Coach 后端：静态服务 + GLM 代理。密钥只在服务端，浏览器拿不到。
+// Photo Coach 后端：静态服务 + 模型代理（OpenAI 兼容）。密钥只在服务端，浏览器拿不到。
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -28,11 +28,12 @@ function loadCfg() {
 const C = () => {
   const cfg = loadCfg();
   return {
-    apiKey: process.env.GLM_API_KEY || cfg.apiKey || "",
-    baseUrl: (cfg.baseUrl || "https://open.bigmodel.cn/api/coding/paas/v4").replace(/\/+$/, ""),
-    flash: cfg.flashModel || "glm-5.3-flash",
-    pro: cfg.proModel || "glm-5.4",
-    flashThinking: cfg.flashThinking ?? "disabled", // Flash 关掉思考更快；接口报错就改成 "enabled"
+    apiKey: process.env.MODEL_API_KEY || cfg.apiKey || "",
+    baseUrl: (cfg.baseUrl || "").replace(/\/+$/, ""),
+    noKey: cfg.noKey === true, // 本地部署模型（llama.cpp / vLLM 等）不需要 key
+    flash: cfg.flashModel || "",
+    pro: cfg.proModel || "",
+    flashThinking: cfg.flashThinking ?? "disabled", // 实时建议模型关思考更快；接口报错就改成 "enabled"
     proThinking: cfg.proThinking ?? "enabled",
     timeoutMs: Number(cfg.timeoutMs || 40000),
     allowImage: cfg.allowImage !== false, // 是否允许把取景截图发给模型"看一眼"
@@ -117,12 +118,13 @@ function extractJSON(s) {
   }
 }
 
-// 调 GLM（OpenAI 兼容）。可选参数被接口拒绝时自动降级重试。
+// 调模型（OpenAI 兼容接口）。可选参数被接口拒绝时自动降级重试。
 async function chat(model, messages, { maxTokens = 400, temperature = 0.4, jsonMode = true, thinking } = {}, override = {}) {
-  const { apiKey: API_KEY, baseUrl: BASE_URL, timeoutMs: TIMEOUT_MS } = { ...C(), ...override };
-  if (!API_KEY) throw Object.assign(new Error("未配置 GLM API Key：请编辑 photo-coach/config.json 填入 apiKey"), { status: 500 });
+  const { apiKey: API_KEY, baseUrl: BASE_URL, noKey: NO_KEY, timeoutMs: TIMEOUT_MS } = { ...C(), ...override };
+  if (!API_KEY && !NO_KEY) throw Object.assign(new Error('未配置 API Key：请编辑 photo-coach/config.json 填入 apiKey（本地模型可设 "noKey": true）'), { status: 500 });
+  if (!BASE_URL) throw Object.assign(new Error("未配置 baseUrl：请编辑 photo-coach/config.json 填入 OpenAI 兼容接口地址，如 http://192.168.1.10:8080/v1"), { status: 500 });
   const build = (opts) => {
-    const body = { model, messages, temperature, max_tokens: maxTokens, stream: false };
+    const body = { model: model || "default", messages, temperature, max_tokens: maxTokens, stream: false };
     if (opts.jsonMode) body.response_format = { type: "json_object" };
     if (opts.thinking) body.thinking = { type: opts.thinking };
     return body;
@@ -130,12 +132,12 @@ async function chat(model, messages, { maxTokens = 400, temperature = 0.4, jsonM
   const attempt = async (body) => {
     const r = await fetch(`${BASE_URL}/chat/completions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${API_KEY}` },
+      headers: { "Content-Type": "application/json", ...(API_KEY ? { Authorization: `Bearer ${API_KEY}` } : {}) },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     const text = await r.text();
-    if (!r.ok) throw Object.assign(new Error(`GLM ${r.status}: ${text.slice(0, 400)}`), { status: r.status, body: text });
+    if (!r.ok) throw Object.assign(new Error(`模型接口 ${r.status}: ${text.slice(0, 400)}`), { status: r.status, body: text });
     const data = JSON.parse(text);
     const msg = data.choices?.[0]?.message;
     return { content: msg?.content ?? "", reasoning: msg?.reasoning_content || "", usage: data.usage };
@@ -159,11 +161,11 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
   const t0 = Date.now();
   if (p !== "/api/ping") res.on("finish", () => console.log(`${req.method} ${p} ${res.statusCode} ${res.getHeader("Content-Length") || "-"}B ${Date.now() - t0}ms`));
-  const { apiKey: API_KEY, baseUrl: BASE_URL, flash: FLASH, pro: PRO, flashThinking: FLASH_THINKING, proThinking: PRO_THINKING, allowImage: ALLOW_IMAGE } = C();
+  const { apiKey: API_KEY, baseUrl: BASE_URL, noKey: NO_KEY, flash: FLASH, pro: PRO, flashThinking: FLASH_THINKING, proThinking: PRO_THINKING, allowImage: ALLOW_IMAGE } = C();
   try {
     if (p === "/api/config" && req.method === "GET") {
       return sendJSON(res, 200, {
-        hasKey: Boolean(API_KEY),
+        hasKey: Boolean(API_KEY) || NO_KEY,
         mock: MOCK,
         flash: FLASH,
         pro: PRO,
@@ -215,9 +217,10 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/settings" && req.method === "GET") {
       const c = C();
       return sendJSON(res, 200, {
-        hasKey: Boolean(c.apiKey),
+        hasKey: Boolean(c.apiKey) || c.noKey,
         keyMasked: c.apiKey ? maskKey(c.apiKey) : "",
-        keyFromEnv: Boolean(process.env.GLM_API_KEY) && !loadCfg().apiKey,
+        keyFromEnv: Boolean(process.env.MODEL_API_KEY) && !loadCfg().apiKey,
+        noKey: c.noKey,
         baseUrl: c.baseUrl, flash: c.flash, pro: c.pro,
         flashThinking: c.flashThinking, proThinking: c.proThinking,
         allowImage: c.allowImage, timeoutMs: c.timeoutMs, mock: MOCK,
@@ -236,6 +239,7 @@ const server = http.createServer(async (req, res) => {
       if (body.flashThinking === "enabled" || body.flashThinking === "disabled") next.flashThinking = body.flashThinking;
       if (body.proThinking === "enabled" || body.proThinking === "disabled") next.proThinking = body.proThinking;
       if (typeof body.allowImage === "boolean") next.allowImage = body.allowImage;
+      if (typeof body.noKey === "boolean") next.noKey = body.noKey;
       if (Number.isFinite(Number(body.timeoutMs))) next.timeoutMs = Math.max(5000, Math.min(600000, Number(body.timeoutMs)));
       fs.writeFileSync(path.join(__dirname, "config.json"), JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
       cfgCache.at = 0;
@@ -279,7 +283,7 @@ const server = http.createServer(async (req, res) => {
       }
       return sendJSON(res, 200, { ok: results.flash?.ok === true, results });
     }
-    if (p === "/api/ping" && req.method === "GET") return sendJSON(res, 200, { ok: true, mock: MOCK, hasKey: Boolean(API_KEY) });
+    if (p === "/api/ping" && req.method === "GET") return sendJSON(res, 200, { ok: true, mock: MOCK, hasKey: Boolean(API_KEY) || NO_KEY });
     if (req.method === "GET" || req.method === "HEAD") return serveStatic(req, res, p);
     sendJSON(res, 405, { error: "method not allowed" });
   } catch (e) {
@@ -289,8 +293,8 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  const { baseUrl, flash, pro, apiKey } = C();
+  const { baseUrl, flash, pro, apiKey, noKey } = C();
   console.log(`Photo Coach → http://${HOST}:${PORT}`);
-  console.log(`  GLM: ${flash} (实时建议) / ${pro} (灵感)  base=${baseUrl}`);
-  console.log(`  key: ${apiKey ? "已配置" : "未配置 → 编辑 config.json 填 apiKey，或设置环境变量 GLM_API_KEY"}   mock: ${MOCK ? "on" : "off"}`);
+  console.log(`  模型: ${flash || "（接口默认）"} (实时建议) / ${pro || "（接口默认）"} (灵感)  base=${baseUrl || "（未配置）"}`);
+  console.log(`  key: ${apiKey ? "已配置" : noKey ? "本地模型，不需要" : "未配置 → 编辑 config.json 填 apiKey，或设置环境变量 MODEL_API_KEY"}   mock: ${MOCK ? "on" : "off"}`);
 });

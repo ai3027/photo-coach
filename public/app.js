@@ -1,4 +1,4 @@
-// 主流程：相机 → 视觉层 → 规则层 → GLM 建议 → 叠加层
+// 主流程：相机 → 视觉层 → 规则层 → AI 建议 → 叠加层
 import { createCV, analyzeFrame, analyzePixels, classifyFrame, regionLum } from "/cv.js";
 import { POSES, normalizePose, matchPose, bestPose, ghostPoints, GHOST_LINKS, POSE_OK, POSE_OFF } from "/poses.js";
 import { evaluateRules, guessScene, SCENES, SCENE_ICON } from "/rules.js";
@@ -66,11 +66,11 @@ function setStatus(extra) {
   const lens = S.onTele ? "长焦 " : "";
   const key = S.backendDown ? "后端未响应" : S.mock ? "MOCK" : S.hasKey ? (S.muted ? "建议已暂停" : "就绪") : "未配置 key";
   const proc = NC && S.processing !== "standard" ? ` · ${{ auto: "AI", hdr: "HDR", night: "夜景" }[S.processing] || S.processing}` : "";
-  $("status").textContent = `${S.fps}fps · ${light}${lens}${z}· GLM ${extra || key}${proc}`;
+  $("status").textContent = `${S.fps}fps · ${light}${lens}${z}· AI ${extra || key}${proc}`;
   $("status").classList.toggle("busy", !!extra);
 }
 
-// 后端被冻结时定时探测，醒了就恢复 GLM 功能
+// 后端被冻结时定时探测，醒了就恢复 AI 功能
 // 把 loadConfig 的结果写进全局状态
 async function applyConfig(cfg) {
   S.hasKey = !!cfg.hasKey;
@@ -87,7 +87,7 @@ async function watchBackend() {
     if (!cfg.backendDown) {
       await applyConfig(cfg);
       setStatus();
-      banner("后端已恢复，GLM 建议可用");
+      banner("后端已恢复，AI 建议可用");
       S.force = true;
     }
   }
@@ -192,7 +192,7 @@ async function boot() {
     requestAnimationFrame(loop);
     if (!cv.pose && !NC) banner("姿态模型没加载成功：规则提示和建议仍可用，刷新页面可重试", 10000);
     if (NC) banner("原生相机版：预览 / 变焦 / 全像素拍照 / 姿态分析都走系统相机", 5000);
-    if (!S.hasKey && !S.mock && !S.backendDown) banner("规则提示和姿势引导已可用；点右侧 ⚙️ 填 API Key 开启 GLM 建议", 8000);
+    if (!S.hasKey && !S.mock && !S.backendDown) banner("规则提示和姿势引导已可用；点右侧 ⚙️ 配置模型开启 AI 建议", 8000);
     const cap = S.zoomCap;
     const PROC = { standard: "标准处理", auto: "厂商 AI 增强", hdr: "厂商 HDR", night: "厂商夜景" };
     toast(NC && cap ? `原生相机 · 变焦 ${fmtZoom(cap.min)}–${fmtZoom(cap.max)} · ${PROC[S.processing] || S.processing}` : cap ? `检测到硬件变焦 ${fmtZoom(cap.min)}–${fmtZoom(cap.max)}${S.lenses.length > 1 ? `，${S.lenses.length} 个摄像头` : ""}` : "设备没开放硬件变焦，用数字变焦", 3500);
@@ -768,7 +768,7 @@ function renderHints() {
   } else m.hidden = true;
 }
 
-// ---------- GLM 实时建议 ----------
+// ---------- AI 实时建议 ----------
 function signature() {
   const p = S.personView, q = (v, s) => Math.round(v * s);
   return [
@@ -841,7 +841,7 @@ async function maybeAdvice(now) {
 }
 
 // ---------- 语音播报（本地 TTS，不联网）----------
-// APK 用系统 TextToSpeech（小米自带中文引擎），网页版用浏览器 speechSynthesis。念的是 GLM 给的建议文字
+// APK 用系统 TextToSpeech（小米自带中文引擎），网页版用浏览器 speechSynthesis。念的是 AI 给的建议文字
 async function speakAdvice(a) {
   if (!S.voice || S.muted || !a) return;
   const text = [a.headline, ...(a.tips || [])].filter(Boolean).join("。");
@@ -960,7 +960,7 @@ function buildUI() {
       stopVoice();
     }
     setStatus();
-    toast(S.muted ? "已暂停 GLM 实时建议" : "GLM 实时建议已恢复", 1600);
+    toast(S.muted ? "已暂停 AI 实时建议" : "AI 实时建议已恢复", 1600);
   });
   $("btnShutter").addEventListener("click", () => capture());
   // 远程快门：APK 里音量键 / 耳机线控由原生抛成这个事件
@@ -1002,7 +1002,7 @@ function buildUI() {
     localStorage.setItem("pc.voice", S.voice ? "1" : "0");
     $("btnVoice").classList.toggle("on", S.voice);
     if (S.voice) {
-      toast("语音播报已开：GLM 建议会念出来", 2200);
+      toast("语音播报已开：AI 建议会念出来", 2200);
       if (S.advice) speakAdvice(S.advice);
     } else stopVoice();
   });
@@ -1052,7 +1052,7 @@ function openPoseSheet() {
   const scene = S.scene === "通用" ? null : S.scene;
   const sorted = [...POSES].sort((a, b) => (scene && b.tags.includes(scene)) - (scene && a.tags.includes(scene)));
   list.innerHTML =
-    `<button class="pose-item${S.selectedPose ? "" : " on"}" data-pose=""><div class="pose-mini none">✕</div><div><div class="pose-name">不用模板</div><div class="pose-desc">只看规则提示和 GLM 建议</div></div></button>` +
+    `<button class="pose-item${S.selectedPose ? "" : " on"}" data-pose=""><div class="pose-mini none">✕</div><div><div class="pose-name">不用模板</div><div class="pose-desc">只看规则提示和 AI 建议</div></div></button>` +
     sorted
       .map((p) => {
         const rec = scene && p.tags.includes(scene) ? '<span class="rec">推荐</span>' : "";
@@ -1304,10 +1304,10 @@ function saveReview() {
   }, "image/jpeg", 0.92);
 }
 
-// ---------- GLM-5.4 灵感方案 ----------
+// ---------- 灵感方案 ----------
 async function inspire() {
-  if (!S.hasKey && !S.mock) return banner("先在 config.json 填 apiKey，或用 MOCK=1 启动");
-  openPlan('<div class="spinner"></div><div class="center">GLM-5.4 正在出方案…</div>');
+  if (!S.hasKey && !S.mock) return banner(NATIVE ? "先点右侧 ⚙️ 配置模型" : "先在 config.json 填 apiKey，或用 MOCK=1 启动");
+  openPlan('<div class="spinner"></div><div class="center">AI 正在出方案…</div>');
   try {
     const r = await runInspire(buildPayload());
     if (!r.ok) return openPlan(`<div class="err">${esc(r.error)}</div>`);
@@ -1350,9 +1350,9 @@ async function look(model = "flash") {
     const r = await runLook({ image, model });
     if (!r.ok) return openPlan(`<div class="err">${esc(r.error)}</div>`);
     openPlan(`
-      <h3>👁 ${model === "pro" ? "GLM-5.4" : "GLM-5.3-Flash"} 看了一眼</h3>
+      <h3>👁 ${esc(r.data.model || (model === "pro" ? "方案模型" : "建议模型"))} 看了一眼</h3>
       <div class="plan-text">${esc(r.data.text).replace(/\n/g, "<br>")}</div>
-      ${model === "pro" ? "" : '<button class="wide" id="lookPro">让 5.4 再看一次（更细）</button>'}
+      ${model === "pro" ? "" : '<button class="wide" id="lookPro">让方案模型再看一次（更细）</button>'}
       <div class="meta">${esc(r.data.model || "")} · ${r.data.ms}ms</div>`);
     const b = $("lookPro");
     if (b) b.onclick = () => look("pro");
@@ -1386,7 +1386,7 @@ async function openSettings() {
   const c = r.data;
   $("setCur").textContent = c.hasKey ? `当前 key：${c.keyMasked}${c.keyFromEnv ? "（来自环境变量）" : ""}` : "尚未配置 key";
   $("setKey").value = "";
-  $("setKey").placeholder = c.hasKey ? `已保存 ${c.keyMasked}，留空则不改` : "粘贴智谱 API Key";
+  $("setKey").placeholder = c.hasKey ? `已保存 ${c.keyMasked}，留空则不改` : "粘贴 API Key";
   $("setBaseUrl").value = c.baseUrl || "";
   $("setFlash").value = c.flash || "";
   $("setPro").value = c.pro || "";
@@ -1423,7 +1423,7 @@ async function testSettings() {
       ? `<div class="${hit ? "ok" : "warn"}">${hit ? "✓" : "△"} 识图：模型说「${esc(R.image.reply)}」（实际是${name}）</div>`
       : `<div class="warn">△ 识图不可用：${esc(R.image.error)}</div>`;
   }
-  out.innerHTML = line(`实时建议 ${v.flashModel}`, R.flash) + line(`灵感方案 ${v.proModel}`, R.pro) + img;
+  out.innerHTML = line(`实时建议 ${v.flashModel || "（接口默认）"}`, R.flash) + line(`灵感方案 ${v.proModel || "（接口默认）"}`, R.pro) + img;
 }
 async function saveSettings() {
   const btn = $("btnSave");
@@ -1443,7 +1443,7 @@ async function saveSettings() {
   setStatus();
   if (S.hasKey && !S.muted) {
     S.force = true;
-    banner("GLM 已就绪：画面稳定几秒后会出现建议；💡 灵感可用", 5000);
+    banner("AI 已就绪：画面稳定几秒后会出现建议；💡 灵感可用", 5000);
   }
 }
 

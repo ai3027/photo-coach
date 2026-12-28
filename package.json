@@ -2,7 +2,7 @@
   "name": "photo-coach",
   "version": "0.1.0",
   "private": true,
-  "description": "AI 摄影教练：端侧姿态/像素分析 + GLM 实时建议",
+  "description": "AI 摄影教练：端侧姿态/像素分析 + 大模型实时建议",
   "type": "module",
   "scripts": {
     "start": "node server.js",

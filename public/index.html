@@ -21,7 +21,7 @@
   <header class="top">
     <div class="chips" id="sceneChips"></div>
     <div class="status" id="status">启动中…</div>
-    <!-- GLM 实时建议：放在上方，透明背景只留文字和小药丸，不挡画面；本地小提示留在快门上方 -->
+    <!-- AI 实时建议：放在上方，透明背景只留文字和小药丸，不挡画面；本地小提示留在快门上方 -->
     <div class="advice" id="advice" hidden>
       <div class="advice-head" id="adviceHead"></div>
       <div class="advice-tips" id="adviceTips"></div>
@@ -40,7 +40,7 @@
     <button class="btn" id="btnFit" title="画幅：整幅 4:3，上下留边 (A)">▭</button>
     <button class="btn" id="btnPoses" title="姿势库">🧍</button>
     <button class="btn" id="btnLook" title="让模型直接看一眼取景">👁</button>
-    <button class="btn" id="btnVoice" title="语音播报 GLM 建议（本地 TTS）(V)">🔊</button>
+    <button class="btn" id="btnVoice" title="语音播报 AI 建议（本地 TTS）(V)">🔊</button>
     <button class="btn" id="btnQuality" title="成片画质：预览风 / 全像素 (Q)">🖼</button>
     <button class="btn" id="btnClean" title="纯净取景：隐藏所有界面，只留预览 (C)">🕶</button>
   </aside>
@@ -53,11 +53,11 @@
     </div>
     <div class="zoombar" id="zoombar" hidden></div>
     <div class="controls">
-      <div class="ctl-group"><button class="round" id="btnInspire" title="GLM-5.4 出一套拍摄方案"><span class="ico">💡</span><span>灵感</span></button></div>
+      <div class="ctl-group"><button class="round" id="btnInspire" title="AI 出一套拍摄方案"><span class="ico">💡</span><span>灵感</span></button></div>
       <button class="shutter" id="btnShutter" aria-label="拍照"></button>
       <div class="ctl-group">
         <button class="round" id="btnTimer" title="倒计时拍照 (T)"><span class="ico">⏱</span><span id="timerLabel">倒计时</span></button>
-        <button class="round" id="btnMute" title="暂停 GLM 实时建议（不再生成、也不再播报）"><span class="ico">💬</span><span>暂停建议</span></button>
+        <button class="round" id="btnMute" title="暂停 AI 实时建议（不再生成、也不再播报）"><span class="ico">💬</span><span>暂停建议</span></button>
       </div>
     </div>
   </section>
@@ -72,8 +72,8 @@
   <div class="sheet" id="settingsSheet" hidden>
     <div class="sheet-head"><b>⚙️ 设置</b><span class="sheet-sub" id="setCur">读取中…</span><button class="close" id="settingsClose">✕</button></div>
     <div class="set">
-      <label>API Key<span class="set-hint">DSH：设置 › 模型 › 自定义 › 点「智谱」渠道 › 点 API Key 那一行</span></label>
-      <div class="keyrow"><input type="password" id="setKey" placeholder="智谱 API Key（本地模型可留空）" autocomplete="off" spellcheck="false"><button id="setEye" class="mini">显示</button></div>
+      <label>API Key<span class="set-hint">本地模型不需要；云端模型填对应的 Key</span></label>
+      <div class="keyrow"><input type="password" id="setKey" placeholder="API Key（本地模型可留空）" autocomplete="off" spellcheck="false"><button id="setEye" class="mini">显示</button></div>
       <label class="chk"><input type="checkbox" id="setNoKey"> 本地部署模型（llama.cpp / vLLM 等 OpenAI 兼容服务，不需要 key）</label>
       <label>Base URL</label><input id="setBaseUrl" type="url" spellcheck="false" placeholder="本地如 http://192.168.1.10:8080/v1">
       <label>超时时间（秒）<span class="set-hint">本地模型慢就调大，5–600</span></label><input id="setTimeout" type="number" min="5" max="600" step="5" inputmode="numeric" spellcheck="false">
