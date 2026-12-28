@@ -236,7 +236,7 @@ const server = http.createServer(async (req, res) => {
       if (body.flashThinking === "enabled" || body.flashThinking === "disabled") next.flashThinking = body.flashThinking;
       if (body.proThinking === "enabled" || body.proThinking === "disabled") next.proThinking = body.proThinking;
       if (typeof body.allowImage === "boolean") next.allowImage = body.allowImage;
-      if (Number.isFinite(Number(body.timeoutMs))) next.timeoutMs = Math.max(5000, Math.min(180000, Number(body.timeoutMs)));
+      if (Number.isFinite(Number(body.timeoutMs))) next.timeoutMs = Math.max(5000, Math.min(600000, Number(body.timeoutMs)));
       fs.writeFileSync(path.join(__dirname, "config.json"), JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
       cfgCache.at = 0;
       console.log("[settings] 已保存 config.json  key=" + (next.apiKey ? maskKey(next.apiKey) : "空"));

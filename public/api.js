@@ -59,7 +59,7 @@ export async function fetchJSON(path, body, timeoutMs = 25000) {
 export async function loadConfig(timeoutMs = 4000) {
   if (NATIVE) {
     const s = getLocalSettings();
-    return { hasKey: !!s.apiKey, mock: false, allowImage: s.allowImage, backendDown: false };
+    return { hasKey: !!s.apiKey || !!s.noKey, mock: false, allowImage: s.allowImage, backendDown: false };
   }
   const r = await fetchJSON("/api/config", null, timeoutMs);
   if (!r.ok) return { hasKey: false, mock: false, allowImage: true, backendDown: true };
@@ -69,7 +69,7 @@ export async function loadConfig(timeoutMs = 4000) {
 export async function getSettings() {
   if (NATIVE) {
     const s = getLocalSettings();
-    return { ok: true, data: { hasKey: !!s.apiKey || !!s.noKey, keyMasked: maskKey(s.apiKey), keyFromEnv: false, noKey: !!s.noKey, baseUrl: s.baseUrl, flash: s.flashModel, pro: s.proModel, flashThinking: s.flashThinking, proThinking: s.proThinking, allowImage: s.allowImage, native: true } };
+    return { ok: true, data: { hasKey: !!s.apiKey || !!s.noKey, keyMasked: maskKey(s.apiKey), keyFromEnv: false, noKey: !!s.noKey, baseUrl: s.baseUrl, timeoutMs: s.timeoutMs, flash: s.flashModel, pro: s.proModel, flashThinking: s.flashThinking, proThinking: s.proThinking, allowImage: s.allowImage, native: true } };
   }
   return fetchJSON("/api/settings", null, 6000);
 }
@@ -83,6 +83,8 @@ export async function saveSettings(body) {
     for (const k of ["flashThinking", "proThinking"]) if (body[k] === "enabled" || body[k] === "disabled") next[k] = body[k];
     if (typeof body.allowImage === "boolean") next.allowImage = body.allowImage;
     if (typeof body.noKey === "boolean") next.noKey = body.noKey;
+    const tms = Number(body.timeoutMs);
+    if (body.timeoutMs != null && body.timeoutMs !== "" && Number.isFinite(tms)) next.timeoutMs = Math.max(5000, Math.min(600000, tms));
     setLocalSettings(next);
     return { ok: true, data: { hasKey: !!next.apiKey || next.noKey, keyMasked: maskKey(next.apiKey) } };
   }
@@ -142,9 +144,12 @@ export async function runTest(body, timeoutMs = 90000) {
   const s = { ...getLocalSettings() };
   if (typeof body.apiKey === "string" && body.apiKey.trim()) s.apiKey = body.apiKey.trim();
   if (typeof body.baseUrl === "string" && body.baseUrl.trim()) s.baseUrl = body.baseUrl.trim().replace(/\/+$/, "");
+  if (typeof body.noKey === "boolean") s.noKey = body.noKey;
+  const tms = Number(body.timeoutMs);
+  if (body.timeoutMs != null && body.timeoutMs !== "" && Number.isFinite(tms)) s.timeoutMs = Math.max(5000, Math.min(600000, tms));
   const flashModel = body.flashModel || s.flashModel, proModel = body.proModel || s.proModel;
   const flashThinking = body.flashThinking || s.flashThinking, proThinking = body.proThinking || s.proThinking;
-  if (!s.apiKey) return { ok: false, results: { flash: { ok: false, error: "没有 key：先粘贴 API Key" } } };
+  if (!s.apiKey && !s.noKey) return { ok: false, results: { flash: { ok: false, error: "没有 key：先粘贴 API Key，或勾选「本地部署模型」" } } };
   const results = {};
   const ping = async (name, model, thinking) => {
     const t = now();

@@ -76,6 +76,7 @@
       <div class="keyrow"><input type="password" id="setKey" placeholder="智谱 API Key（本地模型可留空）" autocomplete="off" spellcheck="false"><button id="setEye" class="mini">显示</button></div>
       <label class="chk"><input type="checkbox" id="setNoKey"> 本地部署模型（llama.cpp / vLLM 等 OpenAI 兼容服务，不需要 key）</label>
       <label>Base URL</label><input id="setBaseUrl" type="url" spellcheck="false" placeholder="本地如 http://192.168.1.10:8080/v1">
+      <label>超时时间（秒）<span class="set-hint">本地模型慢就调大，5–600</span></label><input id="setTimeout" type="number" min="5" max="600" step="5" inputmode="numeric" spellcheck="false">
       <div class="row2">
         <div><label>实时建议模型</label><input id="setFlash" spellcheck="false"></div>
         <div><label>灵感方案模型</label><input id="setPro" spellcheck="false"></div>

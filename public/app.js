@@ -1369,6 +1369,7 @@ function formValues() {
     flashThinking: $("setFlashThinking").value, proThinking: $("setProThinking").value,
     allowImage: $("setAllowImage").checked,
     noKey: $("setNoKey").checked,
+    timeoutMs: (parseInt($("setTimeout").value, 10) || 40) * 1000,
   };
 }
 async function openSettings() {
@@ -1393,6 +1394,7 @@ async function openSettings() {
   $("setProThinking").value = c.proThinking || "enabled";
   $("setAllowImage").checked = !!c.allowImage;
   $("setNoKey").checked = !!c.noKey;
+  $("setTimeout").value = Math.round((c.timeoutMs || 40000) / 1000);
 }
 async function testSettings() {
   const btn = $("btnTest");

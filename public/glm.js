@@ -9,13 +9,24 @@ export async function chat(settings, model, messages, { maxTokens = 400, tempera
     return body;
   };
   const attempt = async (body) => {
-    const r = await window.Capacitor.Plugins.CapacitorHttp.post({
+    const sec = Math.round((settings.timeoutMs || 40000) / 1000);
+    const post = () => window.Capacitor.Plugins.CapacitorHttp.post({
       url: settings.baseUrl.replace(/\/+$/, "") + "/chat/completions",
       headers: { "Content-Type": "application/json", ...(settings.apiKey ? { Authorization: `Bearer ${settings.apiKey}` } : {}) },
       data: JSON.stringify(body),
       connectTimeout: 15000,
       readTimeout: settings.timeoutMs || 40000,
     });
+    let r;
+    try {
+      r = await post();
+    } catch (e) {
+      // 原生层超时 / 断连时不带 HTTP 状态，换成能看懂的话
+      const m = String(e?.message || e);
+      if (/timeout|timed out|超时/i.test(m)) throw new Error(`请求超时（${sec} 秒）：模型太慢，去 ⚙️ 把「超时时间」调大`);
+      if (/connect|ECONN|unreachable|refused|ENOTFOUND/i.test(m)) throw new Error("连不上模型服务：检查 Base URL、端口，以及电脑防火墙");
+      throw e;
+    }
     if (r.status < 200 || r.status >= 300) {
       const text = typeof r.data === "string" ? r.data : JSON.stringify(r.data || {});
       throw Object.assign(new Error(`模型接口 ${r.status}: ${text.slice(0, 400)}`), { status: r.status });
