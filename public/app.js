@@ -968,7 +968,7 @@ function buildUI() {
   $("btnVoice").classList.toggle("on", S.voice);
   const applyQuality = () => {
     $("btnQuality").classList.toggle("on", S.captureMode === "full");
-    $("btnQuality").title = S.captureMode === "preview" ? "成片：预览风（和取景器一样，1440p，零延迟）。点切到全像素 (Q)" : "成片：全像素（系统静态图，可带厂商夜景/HDR）。点切到预览风 (Q)";
+    $("btnQuality").title = S.captureMode === "preview" ? "成片：预览风（1440p，轻锐化，观感接近取景器）。点切到全像素 (Q)" : "成片：全像素（系统静态图，可带厂商夜景/HDR）。点切到预览风 (Q)";
   };
   if (!NC) $("btnQuality").hidden = true;
   applyQuality();
@@ -976,7 +976,7 @@ function buildUI() {
     S.captureMode = S.captureMode === "preview" ? "full" : "preview";
     localStorage.setItem("pc.captureMode", S.captureMode);
     applyQuality();
-    toast(S.captureMode === "preview" ? "成片：预览风 · 和取景器里看到的一样" : "成片：全像素 · 系统静态图，夜景/HDR 可用", 2400);
+    toast(S.captureMode === "preview" ? "成片：预览风 · 1440p 轻锐化" : "成片：全像素 · 系统静态图，夜景/HDR 可用", 2400);
   });
   $("btnVoice").addEventListener("click", () => {
     S.voice = !S.voice;

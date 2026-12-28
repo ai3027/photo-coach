@@ -50,9 +50,6 @@ final class FrameAnalyzer implements ImageAnalysis.Analyzer {
     private volatile double cx0 = 0, cy0 = 0, cx1 = 1, cy1 = 1;
     private volatile boolean front = false;
     private long lastPose = 0, lastFrame = 0, lastCls = 0;
-    private final Object latestLock = new Object();
-    private Bitmap latest = null;
-    private long latestAt = 0;
     private ImageClassifier classifier = null;
     private boolean clsFailed = false;
 
@@ -73,10 +70,6 @@ final class FrameAnalyzer implements ImageAnalysis.Analyzer {
     }
 
     void close() {
-        synchronized (latestLock) {
-            if (latest != null) latest.recycle();
-            latest = null;
-        }
         if (pose != null) {
             pose.close();
             pose = null;
@@ -169,17 +162,10 @@ final class FrameAnalyzer implements ImageAnalysis.Analyzer {
         } finally {
             proxy.close();
         }
-        // 留一份给"预览风"拍照用；分析本身用缩小版，省 CPU
-        synchronized (latestLock) {
-            if (latest != null) latest.recycle();
-            latest = upright;
-            latestAt = t0;
-        }
-        Bitmap small = Bitmap.createScaledBitmap(upright, 640, Math.max(1, Math.round(640f * upright.getHeight() / upright.getWidth())), true);
         try {
             if (doPose) {
                 lastPose = t0;
-                JSObject ev = detectPose(small, t0);
+                JSObject ev = detectPose(upright, t0);
                 if (ev != null) sink.emit("pose", ev);
             }
             if (doFrame) {
@@ -188,19 +174,11 @@ final class FrameAnalyzer implements ImageAnalysis.Analyzer {
             }
             if (doCls) {
                 lastCls = t0;
-                JSObject labels = classify(small);
+                JSObject labels = classify(upright);
                 if (labels != null) sink.emit("labels", labels);
             }
         } finally {
-            small.recycle();
-        }
-    }
-
-    /** 最近 maxAgeMs 内的一帧（已转正，整幅）。调用方负责 recycle。拿不到返回 null */
-    Bitmap takeLatestFrame(long maxAgeMs) {
-        synchronized (latestLock) {
-            if (latest == null || System.currentTimeMillis() - latestAt > maxAgeMs) return null;
-            return latest.copy(Bitmap.Config.ARGB_8888, false);
+            upright.recycle();
         }
     }
 

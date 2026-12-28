@@ -22,7 +22,6 @@ import androidx.camera.core.CameraSelector;
 import androidx.camera.core.ImageAnalysis;
 import androidx.camera.core.resolutionselector.AspectRatioStrategy;
 import androidx.camera.core.resolutionselector.ResolutionSelector;
-import androidx.camera.core.resolutionselector.ResolutionStrategy;
 import androidx.camera.extensions.ExtensionMode;
 import androidx.camera.extensions.ExtensionsManager;
 import androidx.camera.core.ImageCapture;
@@ -356,22 +355,8 @@ public class NativeCameraPlugin extends Plugin {
         final boolean save = !Boolean.FALSE.equals(call.getBoolean("save"));
         Integer tw = call.getInt("thumbWidth");
         final int thumbWidth = tw == null ? 0 : tw;
-        // mode="preview"：存取景器那一路（最新分析帧，零延迟、同样的锐化降噪）；没有可用帧时退回系统拍照
-        if ("preview".equals(call.getString("mode")) && analyzer != null) {
-            Bitmap frame = analyzer.takeLatestFrame(1500);
-            if (frame != null) {
-                try {
-                    JSObject ret = finishPhoto(frame, crop, save, thumbWidth);
-                    call.resolve(ret);
-                    return;
-                } catch (Throwable e) {
-                    call.reject("处理照片失败：" + e);
-                    return;
-                } finally {
-                    frame.recycle();
-                }
-            }
-        }
+        // mode="preview"：系统全像素拍完后缩到 1440p + 轻锐化，观感接近取景器（缩图藏噪点）；"full" 原样
+        final boolean previewLook = "preview".equals(call.getString("mode"));
         File file = new File(getContext().getCacheDir(), "nc-" + System.currentTimeMillis() + ".jpg");
         ImageCapture.OutputFileOptions opts = new ImageCapture.OutputFileOptions.Builder(file).build();
         // 前置：存下来的图也按预览那样左右镜像，和网页版行为一致
@@ -384,6 +369,11 @@ public class NativeCameraPlugin extends Plugin {
                     try {
                         Bitmap bmp = loadUpright(file);
                         file.delete();
+                        if (previewLook) {
+                            Bitmap look = previewLook(bmp);
+                            bmp.recycle();
+                            bmp = look;
+                        }
                         call.resolve(finishPhoto(bmp, crop, save, thumbWidth));
                     } catch (Exception e) {
                         file.delete();
@@ -412,11 +402,8 @@ public class NativeCameraPlugin extends Plugin {
         // 分析图固定 4:3，和预览 / 拍照同一块传感器裁切；只要最新帧，处理不过来就丢
         ImageAnalysis analysis = new ImageAnalysis.Builder()
             .setResolutionSelector(
-                new ResolutionSelector.Builder()
-                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-                    // 1440p：和取景器同一条预览管线（降噪 + 锐化），"预览风"成片就从这里取
-                    .setResolutionStrategy(new ResolutionStrategy(new Size(1920, 1440), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
-                    .build()
+                // 只用小图做分析：挂一路大分辨率 YUV 流会让小米的预览处理降级（取景器发灰，踩过）
+                new ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY).build()
             )
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
@@ -487,6 +474,46 @@ public class NativeCameraPlugin extends Plugin {
             r.put("frameHeight", 4);
         }
         return r;
+    }
+
+    private static int clamp(int v) {
+        return v < 0 ? 0 : v > 255 ? 255 : v;
+    }
+
+    /** 预览风：长边缩到 ≤1920（4:3 下约 1440p），再做一遍轻度非锐化掩模（缩图 + 锐化 ≈ 取景器的观感） */
+    private Bitmap previewLook(Bitmap src) {
+        int w = src.getWidth(), h = src.getHeight();
+        int target = Math.min(w, h) > 1440 ? 1440 * 4 / 3 : 0;
+        Bitmap small = src;
+        if (target > 0) {
+            float k = target / (float) w;
+            small = Bitmap.createScaledBitmap(src, Math.round(w * k), Math.round(h * k), true);
+        }
+        int sw = small.getWidth(), sh = small.getHeight();
+        int[] px = new int[sw * sh];
+        small.getPixels(px, 0, sw, 0, 0, sw, sh);
+        int[] lum = new int[sw * sh];
+        for (int i = 0; i < px.length; i++) lum[i] = ((px[i] >> 16) & 0xff) * 77 + ((px[i] >> 8) & 0xff) * 150 + (px[i] & 0xff) * 29 >> 8;
+        // 3x3 高斯近似（分离：1 2 1）
+        int[] blur = new int[sw * sh];
+        for (int y = 0; y < sh; y++) for (int x = 0; x < sw; x++) {
+            int i = y * sw + x, xm = Math.max(0, x - 1), xp = Math.min(sw - 1, x + 1);
+            blur[i] = (lum[y * sw + xm] + 2 * lum[i] + lum[y * sw + xp]) >> 2;
+        }
+        int[] blur2 = new int[sw * sh];
+        for (int y = 0; y < sh; y++) {
+            int ym = Math.max(0, y - 1), yp = Math.min(sh - 1, y + 1);
+            for (int x = 0; x < sw; x++) blur2[y * sw + x] = (blur[ym * sw + x] + 2 * blur[y * sw + x] + blur[yp * sw + x]) >> 2;
+        }
+        final float amount = 0.55f;
+        for (int i = 0; i < px.length; i++) {
+            float d = (lum[i] - blur2[i]) * amount;
+            int r = (int) (((px[i] >> 16) & 0xff) + d), g = (int) (((px[i] >> 8) & 0xff) + d), b = (int) ((px[i] & 0xff) + d);
+            px[i] = 0xff000000 | (clamp(r) << 16) | (clamp(g) << 8) | clamp(b);
+        }
+        Bitmap out = Bitmap.createBitmap(px, sw, sh, Bitmap.Config.ARGB_8888);
+        if (small != src) small.recycle();
+        return out;
     }
 
     /** 已转正的整幅 → 按取景框裁切 → 前置镜像 → JPEG；存相册 + 可选缩略图 */
