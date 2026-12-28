@@ -158,3 +158,8 @@ html.nativeCam #cam { display: none; }
 /* 倒计时拍照：屏幕正中一个大数字，每秒跳一下 */
 .countdown { position: fixed; left: 50%; top: 42%; transform: translate(-50%, -50%); z-index: 8; font-size: 120px; font-weight: 800; color: #fff; text-shadow: 0 0 24px rgba(0,0,0,.6), 0 4px 12px rgba(0,0,0,.5); font-variant-numeric: tabular-nums; pointer-events: none; animation: cd-pop 1s ease-out; }
 @keyframes cd-pop { from { transform: translate(-50%, -50%) scale(1.35); opacity: .4; } to { transform: translate(-50%, -50%) scale(1); opacity: 1; } }
+
+/* 拍后复盘 */
+.review-img { width: 100%; max-height: 56vh; object-fit: contain; display: block; border-radius: 12px; background: #000; }
+.review-row { display: flex; gap: 8px; }
+.review-row .wide { margin-top: 10px; }

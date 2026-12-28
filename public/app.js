@@ -910,6 +910,14 @@ function buildUI() {
     setStatus();
   });
   $("btnShutter").addEventListener("click", () => capture());
+  $("reviewClose").addEventListener("click", () => ($("reviewSheet").hidden = true));
+  $("reviewToggle").addEventListener("click", () => {
+    if (!review) return;
+    review.show = !review.show;
+    $("reviewToggle").textContent = review.show ? "叠加：开" : "叠加：关";
+    drawReview();
+  });
+  $("reviewSave").addEventListener("click", saveReview);
   $("btnTimer").addEventListener("click", cycleTimer);
   updateTimerUI();
   $("btnInspire").addEventListener("click", () => inspire());
@@ -1056,8 +1064,10 @@ async function capture(opts = {}) {
     document.body.classList.add("flash");
     setTimeout(() => document.body.classList.remove("flash"), 160);
     try {
-      const r = await ncCapture({ save: true, crop: S.crop });
+      const snap = takeSnap();
+      const r = await ncCapture({ save: true, crop: S.crop, thumbWidth: 1280 });
       toast(`已存到相册 · PhotoCoach ${r.width}×${r.height} 全像素`);
+      if (r.thumb) showReviewThumb(r.thumb, snap);
     } catch (e) {
       banner("拍照失败：" + ncError(e), 6000);
     } finally {
@@ -1071,11 +1081,13 @@ async function capture(opts = {}) {
   const crop = S.crop;
   let sx = 0, sy = 0, sw = w, sh = h;
   if (crop) { sx = crop.x0 * w; sy = crop.y0 * h; sw = (crop.x1 - crop.x0) * w; sh = (crop.y1 - crop.y0) * h; }
+  const snap = takeSnap();
   const c = $("snap");
   c.width = Math.round(sw); c.height = Math.round(sh);
   const ctx = c.getContext("2d");
   if (S.front) { ctx.translate(sw, 0); ctx.scale(-1, 1); }
   ctx.drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
+  showReview(c, snap);
   const filename = `photo-coach-${new Date().toISOString().replace(/[:.]/g, "-")}.jpg`;
   c.toBlob(async (blob) => {
     if (NATIVE) {
@@ -1096,6 +1108,93 @@ async function capture(opts = {}) {
   }, "image/jpeg", 0.92);
   document.body.classList.add("flash");
   setTimeout(() => document.body.classList.remove("flash"), 160);
+}
+
+// ---------- 拍后复盘：原图 + 幽灵姿势 + 你的骨架 + 匹配分 ----------
+// 快门那一刻的分析结果快照（拍完人可能已经动了）
+function takeSnap() {
+  const c = S.crop;
+  return {
+    person: S.person, matchInfo: S.matchInfo, match: S.match, selectedPose: S.selectedPose, backlight: S.backlight,
+    hints: [...(S.hints || [])].sort((a, b) => (a.prio || 9) - (b.prio || 9)).slice(0, 3),
+    frameW: NC ? S.nativeFrame.videoWidth : video.videoWidth, frameH: NC ? S.nativeFrame.videoHeight : video.videoHeight,
+    crop: c ? { x0: c.x0, y0: c.y0, x1: c.x1, y1: c.y1 } : null,
+  };
+}
+
+let review = null; // { base: canvas|img, snap, show }
+function showReviewThumb(dataUrl, snap) {
+  const img = new Image();
+  img.onload = () => showReview(img, snap);
+  img.src = dataUrl;
+}
+
+function showReview(base, snap) {
+  review = { base, snap, show: true };
+  $("reviewToggle").textContent = "叠加：开";
+  const pose = snap.selectedPose;
+  $("reviewMeta").textContent = pose ? `${pose.name} · 匹配 ${snap.match == null ? "—" : Math.round(snap.match * 100) + "%"}` : "没选姿势，只画骨架";
+  $("reviewHints").textContent = "当时提示：" + (snap.hints.length ? snap.hints.map((h) => (typeof h === "string" ? h : h.text || h.msg || "")).filter(Boolean).join("；") : "无");
+  drawReview();
+  $("reviewSheet").hidden = false;
+}
+
+// 把预览时的叠加层按同样的坐标关系画到照片上：照片 = 画面里 crop 那一块，所以变换只是平移 + 缩放
+function drawReview() {
+  if (!review) return;
+  const { base, snap, show } = review;
+  const c = $("reviewCanvas");
+  c.width = base.width || base.naturalWidth;
+  c.height = base.height || base.naturalHeight;
+  const ctx = c.getContext("2d");
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(base, 0, 0, c.width, c.height);
+  if (!show) return;
+  const FW = snap.frameW, FH = snap.frameH, cr = snap.crop || { x0: 0, y0: 0, x1: 1, y1: 1 };
+  const sx = c.width / ((cr.x1 - cr.x0) * FW), sy = c.height / ((cr.y1 - cr.y0) * FH);
+  const r = new Overlay(c);
+  r.dpr = 1;
+  r.vw = FW; r.vh = FH; r.elW = c.width; r.elH = c.height; r.u = 1 / sx;
+  const Sd = { ...S, ...snap };
+  r.ctx.setTransform(sx, 0, 0, sy, -cr.x0 * FW * sx, -cr.y0 * FH * sy);
+  if (Sd.selectedPose) r.ghost(Sd);
+  if (Sd.person) r.skeleton(Sd);
+  // 左上角标：姿势 + 分数
+  r.ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const fs = Math.max(14, Math.round(c.width / 34));
+  r.ctx.font = `600 ${fs}px system-ui, sans-serif`;
+  const label = Sd.selectedPose ? `${Sd.selectedPose.name}${Sd.match == null ? "" : "  " + Math.round(Sd.match * 100) + "%"}` : "";
+  if (label) {
+    const w = r.ctx.measureText(label).width;
+    r.ctx.fillStyle = "rgba(0,0,0,0.45)";
+    r.ctx.fillRect(fs * 0.6, fs * 0.6, w + fs, fs * 1.5);
+    r.ctx.fillStyle = "#fff";
+    r.ctx.textBaseline = "middle";
+    r.ctx.fillText(label, fs * 1.1, fs * 1.4);
+    r.ctx.textBaseline = "alphabetic";
+  }
+}
+
+function saveReview() {
+  if (!review) return;
+  $("reviewCanvas").toBlob(async (blob) => {
+    const name = `photo-coach-${new Date().toISOString().replace(/[:.]/g, "-")}-review.jpg`;
+    if (NATIVE) {
+      try {
+        await savePhotoNative(blob, name);
+        toast("对比图已存到相册");
+      } catch (e) {
+        banner("保存失败：" + (e.message || e), 6000);
+      }
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 8000);
+    toast("对比图已保存到「下载」");
+  }, "image/jpeg", 0.92);
 }
 
 // ---------- GLM-5.4 灵感方案 ----------

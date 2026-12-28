@@ -84,6 +84,16 @@
     </div>
   </div>
 
+  <div class="sheet" id="reviewSheet" hidden>
+    <div class="sheet-head"><b>📷 复盘</b><span class="sheet-sub" id="reviewMeta"></span><button class="close" id="reviewClose">✕</button></div>
+    <canvas class="review-img" id="reviewCanvas"></canvas>
+    <div class="review-row">
+      <button class="wide" id="reviewToggle">叠加：开</button>
+      <button class="wide" id="reviewSave">保存对比图</button>
+    </div>
+    <div class="meta"><span id="reviewHints"></span><br>原图已干净存入相册；这张带叠加的「对比图」只在点保存时才另存一张（文件名带 -review）。</div>
+  </div>
+
   <div class="sheet" id="planSheet" hidden>
     <div class="sheet-head"><b>📋 方案</b><button class="close" id="planClose">✕</button></div>
     <div class="plan" id="planBody"></div>
