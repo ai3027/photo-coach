@@ -36,6 +36,7 @@ const S = {
   // 水平仪（原生加速度计给的滚转角，度）与语音播报开关
   level: null, voice: localStorage.getItem("pc.voice") === "1",
   processing: "standard", // 原生成片的处理方式：standard / auto / hdr / night（厂商扩展）
+  captureMode: localStorage.getItem("pc.captureMode") || "preview", // preview = 存取景器那一路；full = 系统全像素静态图
   // 原生模式：关键点和像素缩略图由原生推过来，loop 按原节奏消费（seq 变了才算新数据）
   nativeFrame: null, ncPose: null, ncPoseSeq: 0, ncPix: null, ncPixSeq: 0, ncCropKey: "", ncListening: false,
 };
@@ -965,6 +966,18 @@ function buildUI() {
   // 远程快门：APK 里音量键 / 耳机线控由原生抛成这个事件
   window.addEventListener("photocoachShutter", () => capture());
   $("btnVoice").classList.toggle("on", S.voice);
+  const applyQuality = () => {
+    $("btnQuality").classList.toggle("on", S.captureMode === "full");
+    $("btnQuality").title = S.captureMode === "preview" ? "成片：预览风（和取景器一样，1440p，零延迟）。点切到全像素 (Q)" : "成片：全像素（系统静态图，可带厂商夜景/HDR）。点切到预览风 (Q)";
+  };
+  if (!NC) $("btnQuality").hidden = true;
+  applyQuality();
+  $("btnQuality").addEventListener("click", () => {
+    S.captureMode = S.captureMode === "preview" ? "full" : "preview";
+    localStorage.setItem("pc.captureMode", S.captureMode);
+    applyQuality();
+    toast(S.captureMode === "preview" ? "成片：预览风 · 和取景器里看到的一样" : "成片：全像素 · 系统静态图，夜景/HDR 可用", 2400);
+  });
   $("btnVoice").addEventListener("click", () => {
     S.voice = !S.voice;
     localStorage.setItem("pc.voice", S.voice ? "1" : "0");
@@ -998,6 +1011,7 @@ function buildUI() {
     if (e.key === "a") $("btnFit").click();
     if (e.key === "t") $("btnTimer").click();
     if (e.key === "v") $("btnVoice").click();
+    if (e.key === "q") $("btnQuality").click();
     if (e.key === "+" || e.key === "=") setZoom(S.zoom + 0.5);
     if (e.key === "-") setZoom(S.zoom - 0.5);
     if (e.key === " ") { e.preventDefault(); capture(); }
@@ -1130,8 +1144,8 @@ async function capture(opts = {}) {
     setTimeout(() => document.body.classList.remove("flash"), 160);
     try {
       const snap = takeSnap();
-      const r = await ncCapture({ save: true, crop: S.crop, thumbWidth: 1280 });
-      toast(`已存到相册 · PhotoCoach ${r.width}×${r.height} 全像素`);
+      const r = await ncCapture({ save: true, crop: S.crop, thumbWidth: 1280, mode: S.captureMode });
+      toast(`已存到相册 · PhotoCoach ${r.width}×${r.height} ${S.captureMode === "preview" ? "预览风" : "全像素"}`);
       if (r.thumb) showReviewThumb(r.thumb, snap);
     } catch (e) {
       banner("拍照失败：" + ncError(e), 6000);
