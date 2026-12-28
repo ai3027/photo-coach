@@ -22,6 +22,7 @@ import androidx.camera.core.CameraSelector;
 import androidx.camera.core.ImageAnalysis;
 import androidx.camera.core.resolutionselector.AspectRatioStrategy;
 import androidx.camera.core.resolutionselector.ResolutionSelector;
+import androidx.camera.core.resolutionselector.ResolutionStrategy;
 import androidx.camera.extensions.ExtensionMode;
 import androidx.camera.extensions.ExtensionsManager;
 import androidx.camera.core.ImageCapture;
@@ -355,6 +356,22 @@ public class NativeCameraPlugin extends Plugin {
         final boolean save = !Boolean.FALSE.equals(call.getBoolean("save"));
         Integer tw = call.getInt("thumbWidth");
         final int thumbWidth = tw == null ? 0 : tw;
+        // mode="preview"：存取景器那一路（最新分析帧，零延迟、同样的锐化降噪）；没有可用帧时退回系统拍照
+        if ("preview".equals(call.getString("mode")) && analyzer != null) {
+            Bitmap frame = analyzer.takeLatestFrame(1500);
+            if (frame != null) {
+                try {
+                    JSObject ret = finishPhoto(frame, crop, save, thumbWidth);
+                    call.resolve(ret);
+                    return;
+                } catch (Throwable e) {
+                    call.reject("处理照片失败：" + e);
+                    return;
+                } finally {
+                    frame.recycle();
+                }
+            }
+        }
         File file = new File(getContext().getCacheDir(), "nc-" + System.currentTimeMillis() + ".jpg");
         ImageCapture.OutputFileOptions opts = new ImageCapture.OutputFileOptions.Builder(file).build();
         // 前置：存下来的图也按预览那样左右镜像，和网页版行为一致
@@ -366,38 +383,8 @@ public class NativeCameraPlugin extends Plugin {
                 public void onImageSaved(ImageCapture.OutputFileResults results) {
                     try {
                         Bitmap bmp = loadUpright(file);
-                        boolean mirror = facing == CameraSelector.LENS_FACING_FRONT;
-                        if (crop != null && (crop.getDouble("x0") != 0 || crop.getDouble("y0") != 0 || crop.getDouble("x1") != 1 || crop.getDouble("y1") != 1)) {
-                            int w = bmp.getWidth(), h = bmp.getHeight();
-                            int x0 = (int) Math.round(crop.getDouble("x0") * w), y0 = (int) Math.round(crop.getDouble("y0") * h);
-                            int x1 = (int) Math.round(crop.getDouble("x1") * w), y1 = (int) Math.round(crop.getDouble("y1") * h);
-                            x0 = Math.max(0, Math.min(w - 1, x0));
-                            y0 = Math.max(0, Math.min(h - 1, y0));
-                            x1 = Math.max(x0 + 1, Math.min(w, x1));
-                            y1 = Math.max(y0 + 1, Math.min(h, y1));
-                            bmp = Bitmap.createBitmap(bmp, x0, y0, x1 - x0, y1 - y0);
-                        }
-                        if (mirror) {
-                            Matrix m = new Matrix();
-                            m.preScale(-1, 1);
-                            bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
-                        }
-                        ByteArrayOutputStream out = new ByteArrayOutputStream();
-                        bmp.compress(Bitmap.CompressFormat.JPEG, 95, out);
-                        byte[] bytes = out.toByteArray();
-                        JSObject ret = new JSObject();
-                        ret.put("width", bmp.getWidth());
-                        ret.put("height", bmp.getHeight());
-                        if (save) PhotoSaverPlugin.insertToGallery(getContext(), bytes, "photo-coach-" + System.currentTimeMillis() + ".jpg", "image/jpeg");
-                        if (thumbWidth > 0) {
-                            int th = Math.max(1, Math.round((float) thumbWidth * bmp.getHeight() / bmp.getWidth()));
-                            Bitmap thumb = Bitmap.createScaledBitmap(bmp, thumbWidth, th, true);
-                            ByteArrayOutputStream to = new ByteArrayOutputStream();
-                            thumb.compress(Bitmap.CompressFormat.JPEG, 80, to);
-                            ret.put("thumb", "data:image/jpeg;base64," + Base64.encodeToString(to.toByteArray(), Base64.NO_WRAP));
-                        }
                         file.delete();
-                        call.resolve(ret);
+                        call.resolve(finishPhoto(bmp, crop, save, thumbWidth));
                     } catch (Exception e) {
                         file.delete();
                         call.reject("处理照片失败：" + e.getMessage(), e);
@@ -425,7 +412,11 @@ public class NativeCameraPlugin extends Plugin {
         // 分析图固定 4:3，和预览 / 拍照同一块传感器裁切；只要最新帧，处理不过来就丢
         ImageAnalysis analysis = new ImageAnalysis.Builder()
             .setResolutionSelector(
-                new ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY).build()
+                new ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                    // 1440p：和取景器同一条预览管线（降噪 + 锐化），"预览风"成片就从这里取
+                    .setResolutionStrategy(new ResolutionStrategy(new Size(1920, 1440), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
+                    .build()
             )
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
@@ -496,6 +487,47 @@ public class NativeCameraPlugin extends Plugin {
             r.put("frameHeight", 4);
         }
         return r;
+    }
+
+    /** 已转正的整幅 → 按取景框裁切 → 前置镜像 → JPEG；存相册 + 可选缩略图 */
+    private JSObject finishPhoto(Bitmap src, JSObject crop, boolean save, int thumbWidth) throws Exception {
+        Bitmap bmp = src;
+        boolean mirror = facing == CameraSelector.LENS_FACING_FRONT;
+        if (crop != null && (crop.optDouble("x0", 0) != 0 || crop.optDouble("y0", 0) != 0 || crop.optDouble("x1", 1) != 1 || crop.optDouble("y1", 1) != 1)) {
+            int w = bmp.getWidth(), h = bmp.getHeight();
+            int x0 = (int) Math.round(crop.optDouble("x0", 0) * w), y0 = (int) Math.round(crop.optDouble("y0", 0) * h);
+            int x1 = (int) Math.round(crop.optDouble("x1", 1) * w), y1 = (int) Math.round(crop.optDouble("y1", 1) * h);
+            x0 = Math.max(0, Math.min(w - 1, x0));
+            y0 = Math.max(0, Math.min(h - 1, y0));
+            x1 = Math.max(x0 + 1, Math.min(w, x1));
+            y1 = Math.max(y0 + 1, Math.min(h, y1));
+            Bitmap c = Bitmap.createBitmap(bmp, x0, y0, x1 - x0, y1 - y0);
+            if (c != bmp && src != bmp) bmp.recycle();
+            bmp = c;
+        }
+        if (mirror) {
+            Matrix m = new Matrix();
+            m.preScale(-1, 1);
+            Bitmap c = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
+            if (c != bmp && src != bmp) bmp.recycle();
+            bmp = c;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        bmp.compress(Bitmap.CompressFormat.JPEG, 95, out);
+        byte[] bytes = out.toByteArray();
+        JSObject ret = new JSObject();
+        ret.put("width", bmp.getWidth());
+        ret.put("height", bmp.getHeight());
+        if (save) PhotoSaverPlugin.insertToGallery(getContext(), bytes, "photo-coach-" + System.currentTimeMillis() + ".jpg", "image/jpeg");
+        if (thumbWidth > 0) {
+            int th = Math.max(1, Math.round((float) thumbWidth * bmp.getHeight() / bmp.getWidth()));
+            Bitmap thumb = Bitmap.createScaledBitmap(bmp, thumbWidth, th, true);
+            ByteArrayOutputStream to = new ByteArrayOutputStream();
+            thumb.compress(Bitmap.CompressFormat.JPEG, 80, to);
+            ret.put("thumb", "data:image/jpeg;base64," + Base64.encodeToString(to.toByteArray(), Base64.NO_WRAP));
+        }
+        if (bmp != src) bmp.recycle();
+        return ret;
     }
 
     /** 解码并按 EXIF 转正；限制在 4096 以内，避免 12MP 位图在低端机上爆内存 */

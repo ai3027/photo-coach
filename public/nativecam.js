@@ -27,8 +27,9 @@ export function ncSetFit(cover) {
 }
 
 /** 全像素拍照；save=false 只拿缩略图（给模型看图），crop 为取景框可见区域（归一化） */
-export async function ncCapture({ save = true, thumbWidth = 0, crop = null } = {}) {
-  const r = await call("capture", { save, thumbWidth, crop });
+export async function ncCapture({ save = true, thumbWidth = 0, crop = null, mode = "preview" } = {}) {
+  // mode: "preview" = 存取景器那一路（1440p、同样的锐化降噪、零延迟）；"full" = 系统全像素静态图（可带厂商夜景/HDR）
+  const r = await call("capture", { save, thumbWidth, crop, mode });
   return { width: r.width, height: r.height, thumb: r.thumb || null };
 }
 
