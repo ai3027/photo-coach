@@ -29,6 +29,34 @@
         "createdAt": 1798374730547,
         "updatedAt": 1798374730547,
         "topic": "事实"
+      },
+      "216fa113-5149-4433-9f2f-a863335533ba": {
+        "namespace": "project",
+        "status": "approved",
+        "injected": false,
+        "source": "agent",
+        "content": "photo-coach 原生相机路线（native-camera 分支）2026-12-28 实测结论，机型小米 14：\n1. WebView/getUserMedia 只给 2 个摄像头（前置 + 一个后置逻辑摄像头），三颗物理镜头拿不到；CameraX 同理，但逻辑摄像头的 zoom 内部会自动切镜头。\n2. 小米把三颗镜头藏在逻辑摄像头后面，CameraX 的厂商扩展（AUTO/HDR/NIGHT）可用但自带偏红\"鲜艳\"调色（肤色红、阴影粉），已做成可选项（🖼 三档：preview / full / full+），默认标准管线。\n3. 预览比成片清楚是常态：预览是 1080p 流 + 多帧降噪 + 显示用锐化，成片是单帧全像素。想在成片上模拟预览观感：全像素拍完缩到 1440p + 非锐化（amount 1.0）；对比度/饱和度哪怕 +6% 也会把肤色推红，不要加。\n4. 不能把 ImageAnalysis 分辨率提到 1440p：挂一路大 YUV 流会让小米预览管线降级（取景器发灰、fps 掉到 5）。分析流保持小图（4:3 自动）。\n5. YUV→RGB 要按有限范围（Y-16)*1.164 + BT.601，否则缩略图发灰发粉。\n6. 成片锐化是口味问题，用户决定不预制，靠后期；全像素档始终存未锐化原图。\n迭代方式：scripts/apk.sh --push 本地编译并推到 apk 分支，用户手机直接下载安装；崩溃日志通过 CrashLog 写文件、下次启动横幅显示（没真机没 adb 时的反馈闭环）。",
+        "keywords": [
+          "photo-coach",
+          "native-camera",
+          "小米14",
+          "xiaomi 14",
+          "camerax",
+          "厂商扩展",
+          "偏红",
+          "预览风",
+          "锐化",
+          "imageanalysis",
+          "1440p",
+          "预览降级",
+          "yuv",
+          "bt.601",
+          "apk.sh",
+          "crashlog"
+        ],
+        "createdAt": 1798429001600,
+        "updatedAt": 1798429001600,
+        "topic": "坑"
       }
     }
   }

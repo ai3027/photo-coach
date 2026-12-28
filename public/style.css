@@ -165,3 +165,8 @@ html.nativeCam #cam { display: none; }
 .review-img { width: 100%; max-height: 56vh; object-fit: contain; display: block; border-radius: 12px; background: #000; }
 .review-row { display: flex; gap: 8px; }
 .review-row .wide { margin-top: 10px; }
+
+/* 纯净取景：所有界面隐藏，只留预览；右上角一个很淡的退出按钮 */
+body.clean .top, body.clean .side, body.clean .bottom, body.clean #overlay, body.clean .countdown, body.clean #banner, body.clean #toast { opacity: 0 !important; pointer-events: none !important; }
+.exit-clean { position: fixed; top: calc(var(--sat) + 10px); right: 12px; z-index: 9; width: 36px; height: 36px; border-radius: 50%; background: rgba(0,0,0,0.25); color: rgba(255,255,255,0.5); font-size: 15px; }
+.exit-clean[hidden] { display: none; }

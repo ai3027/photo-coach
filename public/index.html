@@ -42,6 +42,7 @@
     <button class="btn" id="btnLook" title="让模型直接看一眼取景">👁</button>
     <button class="btn" id="btnVoice" title="语音播报 GLM 建议（本地 TTS）(V)">🔊</button>
     <button class="btn" id="btnQuality" title="成片画质：预览风 / 全像素 (Q)">🖼</button>
+    <button class="btn" id="btnClean" title="纯净取景：隐藏所有界面，只留预览 (C)">🕶</button>
   </aside>
 
   <section class="bottom">
@@ -62,6 +63,7 @@
   </section>
 
   <div class="countdown" id="countdown" hidden></div>
+  <button class="exit-clean" id="btnExitClean" hidden title="退出纯净取景">✕</button>
   <div class="sheet" id="poseSheet" hidden>
     <div class="sheet-head"><b>🧍 姿势库</b><span class="sheet-sub">选一个，取景器里会出现虚线人，照着摆</span><button class="close" id="poseClose">✕</button></div>
     <div class="pose-list" id="poseList"></div>

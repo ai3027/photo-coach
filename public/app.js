@@ -971,6 +971,15 @@ function buildUI() {
     $("btnQuality").title = `成片：${modeOf().name}（${modeOf().desc}）。点切换 (Q)`;
   };
   if (!NC) $("btnQuality").hidden = true;
+  // 纯净取景：隐藏界面只留预览，用系统截图或快门取图
+  const setClean = (on) => {
+    document.body.classList.toggle("clean", on);
+    $("btnClean").classList.toggle("on", on);
+    $("btnExitClean").hidden = !on;
+    if (on) toast("纯净取景：界面已隐藏，系统截图或按快门取图，✕ 退出", 2600);
+  };
+  $("btnClean").addEventListener("click", () => setClean(!document.body.classList.contains("clean")));
+  $("btnExitClean").addEventListener("click", () => setClean(false));
   applyQuality();
   $("btnQuality").addEventListener("click", async () => {
     const i = MODES.findIndex((m) => m.id === S.captureMode);
@@ -1022,6 +1031,7 @@ function buildUI() {
     if (e.key === "t") $("btnTimer").click();
     if (e.key === "v") $("btnVoice").click();
     if (e.key === "q") $("btnQuality").click();
+    if (e.key === "c") $("btnClean").click();
     if (e.key === "+" || e.key === "=") setZoom(S.zoom + 0.5);
     if (e.key === "-") setZoom(S.zoom - 0.5);
     if (e.key === " ") { e.preventDefault(); capture(); }
