@@ -10,6 +10,7 @@ import android.media.ExifInterface;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
+import android.util.Log;
 import android.speech.tts.TextToSpeech;
 import android.view.Surface;
 import java.util.Locale;
@@ -21,6 +22,8 @@ import androidx.camera.core.CameraSelector;
 import androidx.camera.core.ImageAnalysis;
 import androidx.camera.core.resolutionselector.AspectRatioStrategy;
 import androidx.camera.core.resolutionselector.ResolutionSelector;
+import androidx.camera.extensions.ExtensionMode;
+import androidx.camera.extensions.ExtensionsManager;
 import androidx.camera.core.ImageCapture;
 import androidx.camera.core.ImageCaptureException;
 import androidx.camera.core.Preview;
@@ -61,6 +64,8 @@ public class NativeCameraPlugin extends Plugin {
     private int facing = CameraSelector.LENS_FACING_BACK;
     private boolean cover = false;
     private FrameAnalyzer analyzer = null;
+    private String processing = "standard"; // standard / auto / hdr / night：厂商扩展有没有用上
+    private ExtensionsManager extManager = null;
     private LevelSensor level = null;
     private TextToSpeech tts = null;
     private boolean ttsReady = false;
@@ -426,8 +431,48 @@ public class NativeCameraPlugin extends Plugin {
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
             .build();
         if (analyzer != null) analysis.setAnalyzer(exec, analyzer);
-        CameraSelector sel = new CameraSelector.Builder().requireLensFacing(facing).build();
-        camera = provider.bindToLifecycle(getActivity(), sel, preview, imageCapture, analysis);
+        CameraSelector base = new CameraSelector.Builder().requireLensFacing(facing).build();
+        // 优先用厂商扩展（夜景 / HDR 多帧合成），成片明显更干净；扩展和实时分析不能共存时退回标准处理
+        processing = "standard";
+        String ext = pickExtension(base, true);
+        if (ext != null) {
+            try {
+                camera = provider.bindToLifecycle(getActivity(), extensionSelector(base, ext), preview, imageCapture, analysis);
+                processing = ext;
+                return;
+            } catch (Throwable e) {
+                Log.w("NativeCamera", "扩展 " + ext + " 绑定失败，退回标准处理", e);
+            }
+        }
+        camera = provider.bindToLifecycle(getActivity(), base, preview, imageCapture, analysis);
+    }
+
+    /** 这颗镜头支持哪种厂商扩展：自动 > HDR > 夜景；withAnalysis 时还要能和实时分析共存。都不支持返回 null */
+    private String pickExtension(CameraSelector base, boolean withAnalysis) {
+        try {
+            ExtensionsManager m = extensionsManager();
+            for (String name : new String[] { "auto", "hdr", "night" }) {
+                int ext = extCode(name);
+                if (m.isExtensionAvailable(base, ext) && (!withAnalysis || m.isImageAnalysisSupported(base, ext))) return name;
+            }
+        } catch (Throwable e) {
+            Log.w("NativeCamera", "查厂商扩展失败", e);
+        }
+        return null;
+    }
+
+    private CameraSelector extensionSelector(CameraSelector base, String ext) throws Exception {
+        return extensionsManager().getExtensionEnabledCameraSelector(base, extCode(ext));
+    }
+
+    private static int extCode(String name) {
+        return name.equals("night") ? ExtensionMode.NIGHT : name.equals("hdr") ? ExtensionMode.HDR : ExtensionMode.AUTO;
+    }
+
+    private ExtensionsManager extensionsManager() throws Exception {
+        if (extManager != null) return extManager;
+        extManager = ExtensionsManager.getInstanceAsync(getContext(), provider).get(3, java.util.concurrent.TimeUnit.SECONDS);
+        return extManager;
     }
 
     /** 当前镜头的变焦范围、朝向，以及画面在屏幕方向上的宽高比（JS 的叠加层要按它算位置） */
@@ -438,6 +483,7 @@ public class NativeCameraPlugin extends Plugin {
         r.put("zoomMax", z.getMaxZoomRatio());
         r.put("zoom", z.getZoomRatio());
         r.put("facing", facing == CameraSelector.LENS_FACING_FRONT ? "front" : "back");
+        r.put("processing", processing);
         try {
             Size s = imageCapture.getResolutionInfo().getResolution();
             int rot = imageCapture.getResolutionInfo().getRotationDegrees();

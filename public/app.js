@@ -35,6 +35,7 @@ const S = {
   timer: +(localStorage.getItem("pc.timer") || 0),
   // 水平仪（原生加速度计给的滚转角，度）与语音播报开关
   level: null, voice: localStorage.getItem("pc.voice") === "1",
+  processing: "standard", // 原生成片的处理方式：standard / auto / hdr / night（厂商扩展）
   // 原生模式：关键点和像素缩略图由原生推过来，loop 按原节奏消费（seq 变了才算新数据）
   nativeFrame: null, ncPose: null, ncPoseSeq: 0, ncPix: null, ncPixSeq: 0, ncCropKey: "", ncListening: false,
 };
@@ -63,7 +64,8 @@ function setStatus(extra) {
   const z = S.zoom > 1.001 ? `${fmtZoom(S.zoom)}${S.zoomHW ? "" : " 数字"} ` : "";
   const lens = S.onTele ? "长焦 " : "";
   const key = S.backendDown ? "后端未响应" : S.mock ? "MOCK" : S.hasKey ? (S.muted ? "建议已暂停" : "就绪") : "未配置 key";
-  $("status").textContent = `${S.fps}fps · ${light}${lens}${z}· GLM ${extra || key}`;
+  const proc = NC && S.processing !== "standard" ? ` · ${{ auto: "AI", hdr: "HDR", night: "夜景" }[S.processing] || S.processing}` : "";
+  $("status").textContent = `${S.fps}fps · ${light}${lens}${z}· GLM ${extra || key}${proc}`;
   $("status").classList.toggle("busy", !!extra);
 }
 
@@ -191,7 +193,8 @@ async function boot() {
     if (NC) banner("原生相机版：预览 / 变焦 / 全像素拍照 / 姿态分析都走系统相机", 5000);
     if (!S.hasKey && !S.mock && !S.backendDown) banner("规则提示和姿势引导已可用；点右侧 ⚙️ 填 API Key 开启 GLM 建议", 8000);
     const cap = S.zoomCap;
-    toast(NC && cap ? `原生相机 · 变焦 ${fmtZoom(cap.min)}–${fmtZoom(cap.max)}` : cap ? `检测到硬件变焦 ${fmtZoom(cap.min)}–${fmtZoom(cap.max)}${S.lenses.length > 1 ? `，${S.lenses.length} 个摄像头` : ""}` : "设备没开放硬件变焦，用数字变焦", 3500);
+    const PROC = { standard: "标准处理", auto: "厂商 AI 增强", hdr: "厂商 HDR", night: "厂商夜景" };
+    toast(NC && cap ? `原生相机 · 变焦 ${fmtZoom(cap.min)}–${fmtZoom(cap.max)} · ${PROC[S.processing] || S.processing}` : cap ? `检测到硬件变焦 ${fmtZoom(cap.min)}–${fmtZoom(cap.max)}${S.lenses.length > 1 ? `，${S.lenses.length} 个摄像头` : ""}` : "设备没开放硬件变焦，用数字变焦", 3500);
   } catch (e) {
     clearTimeout(hintT);
     $("bootErrMsg").textContent = e.message || String(e);
@@ -249,6 +252,7 @@ async function startCameraNative() {
   S.deviceId = null;
   S.onTele = false;
   S.nativeFrame = { videoWidth: r.frameWidth, videoHeight: r.frameHeight };
+  S.processing = r.processing || "standard";
   document.documentElement.classList.add("nativeCam");
   video.hidden = true;
   ncSetFit(S.fitCover).catch(() => {});

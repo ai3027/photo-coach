@@ -48,6 +48,7 @@ dependencies {
     implementation "androidx.camera:camera-camera2:$camerax"
     implementation "androidx.camera:camera-lifecycle:$camerax"
     implementation "androidx.camera:camera-view:$camerax"
+    implementation "androidx.camera:camera-extensions:$camerax" // 厂商夜景 / HDR 多帧算法（系统有才用）
     // MediaPipe Tasks：原生跑姿态模型（同一个 .task 文件，从 WebView 的 assets 里读）
     implementation "com.google.mediapipe:tasks-vision:0.10.35"
     testImplementation "junit:junit:$junitVersion"
