@@ -955,6 +955,7 @@ function buildUI() {
       stopVoice();
     }
     setStatus();
+    toast(S.muted ? "已暂停 GLM 实时建议" : "GLM 实时建议已恢复", 1600);
   });
   $("btnShutter").addEventListener("click", () => capture());
   // 远程快门：APK 里音量键 / 耳机线控由原生抛成这个事件
