@@ -12,6 +12,10 @@ import com.google.mediapipe.framework.image.MPImage;
 import com.google.mediapipe.tasks.core.BaseOptions;
 import com.google.mediapipe.tasks.core.Delegate;
 import com.google.mediapipe.tasks.vision.core.RunningMode;
+import com.google.mediapipe.tasks.vision.imageclassifier.ImageClassifier;
+import com.google.mediapipe.tasks.vision.imageclassifier.ImageClassifierResult;
+import com.google.mediapipe.tasks.components.containers.Category;
+import com.google.mediapipe.tasks.components.containers.Classifications;
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarker;
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarkerResult;
 import com.getcapacitor.JSArray;
@@ -30,7 +34,7 @@ import org.json.JSONObject;
  */
 final class FrameAnalyzer implements ImageAnalysis.Analyzer {
     static final int AW = 96, AH = 54;
-    private static final long POSE_INTERVAL_MS = 90, FRAME_INTERVAL_MS = 220;
+    private static final long POSE_INTERVAL_MS = 90, FRAME_INTERVAL_MS = 220, CLS_INTERVAL_MS = 3000;
 
     public interface Sink {
         void emit(String event, JSObject data);
@@ -45,7 +49,9 @@ final class FrameAnalyzer implements ImageAnalysis.Analyzer {
     // 可见区域（归一化），JS 在取景框变化时 setCrop 进来；front 时按预览的镜像方式取像素
     private volatile double cx0 = 0, cy0 = 0, cx1 = 1, cy1 = 1;
     private volatile boolean front = false;
-    private long lastPose = 0, lastFrame = 0;
+    private long lastPose = 0, lastFrame = 0, lastCls = 0;
+    private ImageClassifier classifier = null;
+    private boolean clsFailed = false;
 
     FrameAnalyzer(android.content.Context ctx, Sink sink) {
         this.ctx = ctx;
@@ -68,6 +74,73 @@ final class FrameAnalyzer implements ImageAnalysis.Analyzer {
             pose.close();
             pose = null;
         }
+        if (classifier != null) {
+            classifier.close();
+            classifier = null;
+        }
+    }
+
+    // ---------- 场景分类（EfficientNet-Lite0，和网页版同一个模型） ----------
+
+    /** 可见区域中心正方形缩到 224 交给模型；返回 [{name, score}]，取逗号前的标签、小写、丢掉没名字的 */
+    private synchronized JSObject classify(Bitmap upright) {
+        if (classifier == null) {
+            try {
+                classifier = ImageClassifier.createFromOptions(
+                    ctx,
+                    ImageClassifier.ImageClassifierOptions.builder()
+                        .setBaseOptions(BaseOptions.builder().setModelAssetPath("public/vendor/models/efficientnet_lite0.tflite").setDelegate(Delegate.CPU).build())
+                        .setMaxResults(5)
+                        .setScoreThreshold(0.04f)
+                        .build()
+                );
+            } catch (Throwable e) {
+                clsFailed = true;
+                JSObject ev = new JSObject();
+                ev.put("error", "场景分类模型不可用：" + e);
+                return ev;
+            }
+        }
+        try {
+            int w = upright.getWidth(), h = upright.getHeight();
+            int rx0 = (int) Math.round(cx0 * w), ry0 = (int) Math.round(cy0 * h);
+            int rx1 = (int) Math.round(cx1 * w), ry1 = (int) Math.round(cy1 * h);
+            rx0 = Math.max(0, Math.min(w - 1, rx0));
+            ry0 = Math.max(0, Math.min(h - 1, ry0));
+            rx1 = Math.max(rx0 + 1, Math.min(w, rx1));
+            ry1 = Math.max(ry0 + 1, Math.min(h, ry1));
+            int side = Math.min(rx1 - rx0, ry1 - ry0);
+            int sx = rx0 + (rx1 - rx0 - side) / 2, sy = ry0 + (ry1 - ry0 - side) / 2;
+            Bitmap square = Bitmap.createBitmap(upright, sx, sy, side, side);
+            Bitmap input = Bitmap.createScaledBitmap(square, 224, 224, true);
+            if (input != square) square.recycle();
+            try {
+                ImageClassifierResult res = classifier.classify(new BitmapImageBuilder(input).build());
+                JSArray arr = new JSArray();
+                for (Classifications group : res.classificationResult().classifications()) {
+                    for (Category c : group.categories()) {
+                        String name = c.categoryName() != null ? c.categoryName() : c.displayName();
+                        if (name == null) continue;
+                        name = name.split(",")[0].trim().toLowerCase();
+                        if (name.isEmpty() || name.matches("[a-z]?\\d+")) continue; // 没有标签名、只有序号
+                        JSObject o = new JSObject();
+                        o.put("name", name);
+                        o.put("score", (double) c.score());
+                        arr.put(o);
+                    }
+                }
+                JSObject ev = new JSObject();
+                ev.put("labels", arr);
+                return ev;
+            } finally {
+                input.recycle();
+            }
+        } catch (Throwable e) {
+            clsFailed = true;
+            JSObject ev = new JSObject();
+            ev.put("error", "场景分类失败：" + e);
+            return ev;
+        }
     }
 
     @Override
@@ -75,7 +148,8 @@ final class FrameAnalyzer implements ImageAnalysis.Analyzer {
         long t0 = System.currentTimeMillis();
         boolean doPose = t0 - lastPose >= POSE_INTERVAL_MS && !poseFailed;
         boolean doFrame = t0 - lastFrame >= FRAME_INTERVAL_MS;
-        if (!doPose && !doFrame) {
+        boolean doCls = t0 - lastCls >= CLS_INTERVAL_MS && !clsFailed;
+        if (!doPose && !doFrame && !doCls) {
             proxy.close();
             return;
         }
@@ -97,6 +171,11 @@ final class FrameAnalyzer implements ImageAnalysis.Analyzer {
             if (doFrame) {
                 lastFrame = t0;
                 sink.emit("frame", thumbnail(upright));
+            }
+            if (doCls) {
+                lastCls = t0;
+                JSObject labels = classify(upright);
+                if (labels != null) sink.emit("labels", labels);
             }
         } finally {
             upright.recycle();

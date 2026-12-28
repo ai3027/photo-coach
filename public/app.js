@@ -3,7 +3,7 @@ import { createCV, analyzeFrame, analyzePixels, classifyFrame, regionLum } from 
 import { POSES, normalizePose, matchPose, bestPose, ghostPoints, GHOST_LINKS, POSE_OK, POSE_OFF } from "/poses.js";
 import { evaluateRules, guessScene, SCENES, SCENE_ICON } from "/rules.js";
 import { Overlay } from "/overlay.js";
-import { hasNativeCam, ncStart, ncSetZoom, ncSetFit, ncCapture, ncError, ncOnPose, ncOnFrame, ncSetCrop } from "/nativecam.js";
+import { hasNativeCam, ncStart, ncSetZoom, ncSetFit, ncCapture, ncError, ncOnPose, ncOnFrame, ncOnLabels, ncSetCrop } from "/nativecam.js";
 import { NATIVE, fetchJSON, loadConfig, getSettings, saveSettings as saveSettingsApi, runAdvice, runInspire, runLook, runTest, savePhotoNative } from "/api.js";
 
 const $ = (id) => document.getElementById(id);
@@ -269,6 +269,13 @@ function listenNative() {
     S.ncPoseSeq++;
   }).catch((e) => console.warn("姿态事件没挂上", e));
   ncOnFrame((ev) => onNativeThumb(ev)).catch((e) => console.warn("缩略图事件没挂上", e));
+  ncOnLabels((ev) => {
+    if (ev.error) {
+      console.warn(ev.error);
+      return;
+    }
+    if (Array.isArray(ev.labels)) S.labels = ev.labels;
+  }).catch((e) => console.warn("分类事件没挂上", e));
 }
 
 // 96×54 RGB（base64）→ RGBA → 复用 cv.js 的像素统计

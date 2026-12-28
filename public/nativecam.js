@@ -42,6 +42,11 @@ export function ncOnFrame(cb) {
   return plugin().addListener("frame", (ev) => cb(ev));
 }
 
+/** 场景分类事件（每 3 秒一次）：ev.labels = [{ name, score }]（EfficientNet-Lite0，和网页版同一个模型） */
+export function ncOnLabels(cb) {
+  return plugin().addListener("labels", (ev) => cb(ev));
+}
+
 export function ncSetCrop(crop) {
   return call("setCrop", { crop: crop || null });
 }
