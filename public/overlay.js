@@ -141,13 +141,13 @@ export class Overlay {
     for (const [a, b] of CONNECTIONS) {
       const ka = KEY_OF_LM[a], kb = KEY_OF_LM[b];
       const A = P(ka), B = P(kb);
-      if (!A || !B || A[2] < 0.5 || B[2] < 0.5) continue;
+      if (!A || !B || A[2] < 0.7 || B[2] < 0.7) continue; // 置信度低的点别连，偶尔会把线甩到画面外
       ctx.moveTo(A[0] * vw, A[1] * vh); ctx.lineTo(B[0] * vw, B[1] * vh);
     }
     ctx.stroke();
     for (const k of KEYS) {
       const q = P(k);
-      if (!q || q[2] < 0.5) continue;
+      if (!q || q[2] < 0.7) continue;
       ctx.beginPath();
       ctx.arc(q[0] * vw, q[1] * vh, 3 * u, 0, Math.PI * 2);
       ctx.fillStyle = SKEL + "1)";

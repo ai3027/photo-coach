@@ -966,12 +966,6 @@ function buildUI() {
   // 远程快门：APK 里音量键 / 耳机线控由原生抛成这个事件
   window.addEventListener("photocoachShutter", () => capture());
   $("btnVoice").classList.toggle("on", S.voice);
-  const MODES = [
-    { id: "preview", name: "预览风", desc: "1440p · 锐化 + 对比度，接近取景器观感" },
-    { id: "full", name: "全像素", desc: "系统静态图，1200 万 / 3200 万像素，色彩最「朴素」" },
-    { id: "full+", name: "全像素+厂商AI", desc: "小米的 HDR/夜景多帧算法，肤色偏红、阴影发粉" },
-  ];
-  const modeOf = () => MODES.find((m) => m.id === S.captureMode) || MODES[0];
   const applyQuality = () => {
     $("btnQuality").classList.toggle("on", S.captureMode !== "preview");
     $("btnQuality").title = `成片：${modeOf().name}（${modeOf().desc}）。点切换 (Q)`;
@@ -1080,6 +1074,14 @@ function drawMini(canvas, tpl) {
   if (pts.nose) { ctx.beginPath(); ctx.arc(pts.nose[0], pts.nose[1] - 2, 7, 0, Math.PI * 2); ctx.stroke(); }
   for (const k in pts) { ctx.beginPath(); ctx.arc(pts[k][0], pts[k][1], 2.5, 0, Math.PI * 2); ctx.fillStyle = "#2ee6a0"; ctx.fill(); }
 }
+
+// 成片三档（🖼 按钮循环）：preview 缩图+锐化；full 全像素；full+ 全像素+厂商 AI
+const MODES = [
+  { id: "preview", name: "预览风", desc: "1440p · 锐化 + 对比度，接近取景器观感" },
+  { id: "full", name: "全像素", desc: "系统静态图，1200 万 / 3200 万像素，色彩最「朴素」" },
+  { id: "full+", name: "全像素+厂商AI", desc: "小米的 HDR/夜景多帧算法，肤色偏红、阴影发粉" },
+];
+const modeOf = () => MODES.find((m) => m.id === S.captureMode) || MODES[0];
 
 // ---------- 拍照 ----------
 // ---------- 倒计时拍照 ----------

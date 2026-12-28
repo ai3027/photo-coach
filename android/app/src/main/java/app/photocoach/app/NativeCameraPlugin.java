@@ -530,8 +530,8 @@ public class NativeCameraPlugin extends Plugin {
             int ym = Math.max(0, y - 1), yp = Math.min(sh - 1, y + 1);
             for (int x = 0; x < sw; x++) blur2[y * sw + x] = (blur[ym * sw + x] + 2 * blur[y * sw + x] + blur[yp * sw + x]) >> 2;
         }
-        // 三个旋钮：锐化强度、对比度、饱和度。取景器观感 ≈ 1.0 / 1.08 / 1.06；过了会有白边就说一声调回来
-        final float amount = 1.0f, contrast = 1.08f, saturation = 1.06f;
+        // 三个旋钮：锐化强度、对比度、饱和度。对比/饱和度会把肤色推红（踩过），只留锐化
+        final float amount = 1.0f, contrast = 1.0f, saturation = 1.0f;
         for (int i = 0; i < px.length; i++) {
             float d = (lum[i] - blur2[i]) * amount;
             float r = ((px[i] >> 16) & 0xff) + d, g = ((px[i] >> 8) & 0xff) + d, b = (px[i] & 0xff) + d;
